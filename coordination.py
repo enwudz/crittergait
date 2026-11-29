@@ -1,0 +1,837 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Created on Tue Dec 30 13:38:29 2025
+
+@author: iwoods
+
+WISHLIST:
+
+INPUT: species
+    step_df (from step tracking, typically from step_timing sheet in a clip file)
+    gait_df (from step tracking, from gait_styles sheet in clip file)
+
+OUTPUT:
+    If running on a single file, record data to a new sheet on excel file
+    If running as part of combine, return data needed
+
+PLOTS:
+    COORDINATED LEGS HEAT MAP (or histogram if human)
+    heat map of Contralateral Offsets vs. Ipsilateral Offsets
+    Labels top density of intersections
+
+    SPECIAL LEGS HEAT MAP
+    Heat map of Contralateral Offsets vs. Duty Factor
+    Labels top density of intersections
+
+    BARS (wave, tetra, tripod)
+
+"""
+
+import sys
+import gaitFunctions
+import numpy as np
+import matplotlib.pyplot as plt
+import pandas as pd
+import plotStyles
+import seaborn as sns
+import math
+from scipy import stats
+
+def setupParameters():
+    params = {}
+    params['firstlast'] = False # include first-->last offset in ipsi offsets
+    params['contra one side'] = True # contra offsets just consider from one side by taking 1-offset if offset > 0.5
+    params['icp threshold'] = 0.15 # threshold distance to top ICP intersection to call 'close'
+    params['coordination threshold'] = 0.4 # minimum overlap of a leg swing with another leg to call the pair 'coordinated'
+    params['make three heatmaps'] = False # Make three heatmaps comparing offsets and duty factor
+    params['plot top icp'] = True # plot a circle of threshold radius surrounding top ICP intersection
+    params['plot grid'] = True # overlay grid on the heatmap plot
+    params['plot scatter'] = False # add scatter of all offset intersections
+    params['contra duty threshold'] = params['icp threshold']  # threshold distance to top intersection of contra vs. dutyfactor
+    return params
+
+def main(species, step_df, gait_df, print_report=False, do_plots=False):   
+    collected_coordinates = collectCoordinates(species, step_df, print_report)
+    collected_coordinates, gridded_icp_counts = countPointsInICPs(collected_coordinates, print_report)
+    analyzed_coordinates = analyzeCoordinates(collected_coordinates['num legs'], 
+                                              collected_coordinates['contralateral phase offsets'], 
+                                              collected_coordinates['ipsilateral phase offsets'], 
+                                              collected_coordinates['duty factors'], 
+                                              collected_coordinates['bodylength speeds'],
+                                              print_report)
+    
+    # combine the dictionaries into one
+    collected_coordinates = collected_coordinates | analyzed_coordinates | gridded_icp_counts
+
+    if do_plots:
+        coordinationPlots(collected_coordinates)
+
+    if len(collected_coordinates['special legs']) > 0:
+        special_collected_coordinates = specialLegs(collected_coordinates, gait_df, step_df, print_report, do_plots)
+        special_analyzed_coordinates = analyzeSpecialLegCoordination(species, 
+                                                                     special_collected_coordinates['special leg contralateral phase offsets'], 
+                                                                     special_collected_coordinates['special leg duty factors'], 
+                                                                     special_collected_coordinates['L: proportions of overlap for each swing'], 
+                                                                     special_collected_coordinates['R: proportions of overlap for each swing'], 
+                                                                     print_report)
+        if do_plots:
+            plotSpecialLegs(special_collected_coordinates, special_analyzed_coordinates)
+
+        # combine the rear data into collected_coordinates
+        collected_coordinates = collected_coordinates | special_collected_coordinates | special_analyzed_coordinates
+
+    return collected_coordinates
+
+def collectCoordinates(species, step_df, print_report=True):
+
+    params = setupParameters()
+
+    if print_report:
+        print(' ... We are looking at a ' + species)
+        print()
+
+    ### Get coordinated legs and special legs depending on species
+    coordinated_legs, special_legs = gaitFunctions.getLegLists(species, print_report)
+    num_legs = len(coordinated_legs) + len(special_legs)
+
+    ### Get offsets and duty factors and speeds for every step of coordinated legs
+    contra_swing_offset_proportions, ipsi_swing_offset_proportions, duty_factors, bodylength_speeds = getOffsetProportions(step_df, coordinated_legs)
+    
+    ### convert these into 2D coordinates (contra offset, ipsi offset)
+    ### and 3D coordinates for (contra offset, ipsi offset, duty factor)
+    offset_coordinates, coordinates3d = makeCoordinates(contra_swing_offset_proportions, ipsi_swing_offset_proportions, duty_factors)
+
+    ##### COLLECTED ALL 3D (OFFSET & DUTY FACTOR) COORDINATES THIS CLIP #####
+
+    collected_coordinates = {}
+    collected_coordinates['species'] = species
+    collected_coordinates['num legs'] = num_legs
+    collected_coordinates['coordinated legs'] = coordinated_legs
+    collected_coordinates['special legs'] = special_legs
+    collected_coordinates['num measured steps'] = len(contra_swing_offset_proportions)
+    collected_coordinates['contralateral phase offsets'] = contra_swing_offset_proportions
+    collected_coordinates['ipsilateral phase offsets'] = ipsi_swing_offset_proportions
+    collected_coordinates['offset coordinates'] = offset_coordinates
+    collected_coordinates['duty factors'] = duty_factors
+    collected_coordinates['coordinates3d'] = coordinates3d
+    collected_coordinates['bodylength speeds'] = bodylength_speeds
+    return collected_coordinates
+
+def countPointsInICPs(collected_coordinates, print_report=False):
+    gridded_icp_keys = []
+    gridded_icp_vals = []
+    gridded_icp_coordinates = icpCoordinates(len(collected_coordinates['coordinated legs']))
+    offset_coordinates = collected_coordinates['offset coordinates']
+    closest_icps = [closestPoint(point, gridded_icp_coordinates) for point in offset_coordinates]
+    icp_counts, icp_count_list = countIcps(closest_icps, offset_coordinates, print_report=False)
+
+    ##### SAVING THE ICP GRID POINTS AND COUNTS
+    #### CHOOSE ONE OF THESE TWO OPTIONS ####
+    ### keys = ALL ICP grid points (many will have count = 0)
+    for point in gridded_icp_coordinates: # THIS WAS ON
+        formatted_point = formatPointAsString(point) # this will be the key
+        gridded_icp_keys.append(formatted_point)
+        if point in icp_counts.keys():
+            count_in_gridpoint = icp_counts[point]
+            percentage_in_gridpoint = np.round( count_in_gridpoint / len(offset_coordinates) * 100, 1)
+        else:
+            count_in_gridpoint = 0
+            percentage_in_gridpoint = 0
+        gridded_icp_vals.append(count_in_gridpoint) # count_in_gridpoint OR percentage_in_gridpoint
+    ##### OR # THIS WAS OFF
+    ### OR keys = ONLY the ICP points with data 
+    # for count_point in icp_count_list:
+    #     count = count_point[0]
+    #     gridpoint = count_point[1]
+    #     formatted_point = formatPointAsString(gridpoint) # this will be the KEY
+    #     coordinated_dict_keys.append(formatted_point)
+    #     percentage_in_gridpoint = np.round(count / len(offset_coordinates) * 100, 1))
+    #     coordinated_dict_vals.append(str(count) + ', ' + percentage_in_gridpoint)
+    #####
+    gridded_icp_counts = dict(zip(gridded_icp_keys, gridded_icp_vals ))
+
+    # add new things from here to collected_coordinates
+    collected_coordinates['gridded icp coordinates'] = gridded_icp_coordinates
+    collected_coordinates['icp counts'] = icp_counts
+    collected_coordinates['icp count list'] = icp_count_list
+
+    return collected_coordinates, gridded_icp_counts
+
+def analyzeCoordinates(num_legs, contras, ipsis, duty_factors, blspeeds, print_report=True):
+
+    params = setupParameters()
+
+    ##### COMPARE OBSERVED COORDINATES WITH GRID OF ICP COORDINATES BASED ON LEG NUMBER #####
+    #### For each 2D offset coordinate, get the closest point from the set of gridded ICP points
+    # gridded ICP points = a grid of contra vs. ipsi intersections, based on the number of legs
+    gridded_icp_coordinates = icpCoordinates(num_legs)
+    offset_coordinates, coordinates3d = makeCoordinates(contras, ipsis, duty_factors)
+    
+    closest_icps = [closestPoint(point, gridded_icp_coordinates) for point in offset_coordinates]
+    
+    # Report info about the ICP point from the grid that has the most close points from the data
+    icp_counts, icp_count_list = countIcps(closest_icps, offset_coordinates, print_report)
+    top_intersection = icp_count_list[0][1]
+    top_percent = np.round(icp_count_list[0][0] / len(offset_coordinates) * 100,1)
+    if print_report:
+        print('Overall top ICP coordinate: ' + formatPointAsString(top_intersection) )
+        print('  with ' + str(icp_count_list[0][0]) + ' out of ' + str(len(offset_coordinates)) + ', ' + str(top_percent) + '% in this grid square\n')
+
+    ############ CHOOSE ONE OF THESE TWO OPTIONS ############
+    ######## Report percentage of contra vs ipsi intersections that are within a threshold distance of the top ICP grid intersection
+    # best_icp, top_icp_percentage = findBestPoint(icp_lists.keys(), offset_coordinates, icp_threshold)
+    ########### OR
+    ######## OR Report maximum density of contra vs ipsi intersections #######
+    icp_threshold = params['icp threshold']
+    x_data = np.array([coord[0] for coord in offset_coordinates])
+    y_data = np.array([coord[1] for coord in offset_coordinates])
+    peak_x, peak_y = highestDensityPoint(x_data, y_data)
+    best_icp, top_icp_percentage = findBestPoint([(peak_x, peak_y)], offset_coordinates, icp_threshold)
+    ##########################################################
+
+    # what is the closest grid coordinate (ICP) to the highest density point?
+    top_icp_gridpoint = closestPoint(best_icp,gridded_icp_coordinates)
+    
+    ### Also considering DUTY FACTOR to make point in THREE dimensions!
+    mean_df = np.mean(duty_factors)
+    best_3d, top_3d_percentage = findBestPoint([(peak_x, peak_y, mean_df)],
+                                                coordinates3d, icp_threshold)
+
+    # find mean distance to best_3d point = defines coordination index
+    distances_to_best_3d = np.array([math.dist(point, best_3d) for point in coordinates3d])
+
+    # print stuff out
+    if print_report:
+
+        # print('Best of the top: ') # comment this one on or off
+        print('Finding highest density point:') # comment this one on or off
+        print('   ' + str(top_icp_percentage) + '% of the ' + str(len(offset_coordinates)) + 
+            ' offset intersections are within ' + str(icp_threshold) + ' of the highest density point: ' + formatPointAsString(best_icp))
+        print('   The closest point on the ICP grid is ' + formatPointAsString(top_icp_gridpoint))
+
+        print('\nWhen DUTY FACTOR also considered:')
+        print('   ' + str(top_3d_percentage) + '% of the ' + str(len(offset_coordinates)) + 
+              ' offset intersections AND duty factor are within ' + str(icp_threshold) + ' of the highest density point: ')
+        print('   ' + formatPointAsString(best_3d))
+
+        print('\n#### Coordination Index ##############')
+        print('Mean distance to best 3D point: ', np.round(np.mean(distances_to_best_3d),3))
+        print('3D coordination index:          ', 1-np.round(np.mean(distances_to_best_3d),3))
+        print('######################################\n')
+    
+    ### collect the data to return
+    analyzed_coordinates = {}
+    analyzed_coordinates['icp threshold'] = icp_threshold
+    analyzed_coordinates['num analyzed steps'] = len(contras)
+    analyzed_coordinates['mean duty factor in analyzed steps'] = mean_df
+    analyzed_coordinates['mean bodylength speed in analyzed steps'] = np.mean(blspeeds)
+    analyzed_coordinates['best 2d point'] = formatPointAsString(best_icp)
+    analyzed_coordinates['top icp percentage'] = top_icp_percentage
+    analyzed_coordinates['top icp gridpoint'] = formatPointAsString(top_icp_gridpoint)
+    analyzed_coordinates['top 3d percentage'] = top_3d_percentage
+    analyzed_coordinates['best 3d point'] = formatPointAsString(best_3d)
+    analyzed_coordinates['mean dist to 3d point'] = np.round(np.mean(distances_to_best_3d),3)
+    analyzed_coordinates['3d coordination index'] = 1-np.round(np.mean(distances_to_best_3d),3)
+    return analyzed_coordinates
+
+def coordinationPlots(collected_coordinates):
+    params = setupParameters()
+    coordinates3d = collected_coordinates['coordinates3d']
+    duty_factors = collected_coordinates['duty factors']
+
+    ## Look at heat maps of the 3D pairs (phase offsets and duty factor) # THIS WAS ON
+    if params['make three heatmaps']:
+        contras = [coordinates3d[i][0] for i in np.arange(len(coordinates3d))]
+        ipsis = [coordinates3d[i][1] for i in np.arange(len(coordinates3d))]
+        f = threeHeatMaps([duty_factors, contras, ipsis], ['Duty Factor', 'Contralateral','Ipsilateral'])
+        plt.show()
+    
+    contra_one_side = params['contra one side']
+    plot_grid = params['plot grid']
+    plot_top_icp = params['plot top icp']
+    plot_scatter = params['plot scatter']
+    coordinated_legs = collected_coordinates['coordinated legs']
+    icp_threshold = params['icp threshold']
+    best_offset_intersection = collected_coordinates['best 2d point']
+    contras = collected_coordinates['contralateral phase offsets']
+    ipsis = collected_coordinates['ipsilateral phase offsets']
+    f = plt.figure(figsize=(7,6))
+    ax = f.add_subplot([0.12, 0.12, 0.6, 0.78])
+    ax, tick_locations, tick_labels = plotOffsetHeatMap(ax, coordinated_legs, 
+                                                        contras,
+                                                        ipsis, 
+                                                        icp_threshold, 
+                                                        contra_one_side, 'Grays')
+    if plot_grid:
+        ax = overlayGrid(ax, len(coordinated_legs))
+    if plot_top_icp:
+        ax = plotPointCircle(ax, best_offset_intersection, icp_threshold)
+    if plot_scatter:
+        ax.scatter(contras,ipsis,s=10,c='m')
+
+    # duty factor histogram on right
+    dutyfactor_ax = f.add_subplot([0.72, 0.12, 0.2, 0.78])
+    if plot_scatter:
+        xs = np.zeros(len(duty_factors))
+        dutyfactor_ax.scatter(xs,duty_factors,s=20,c='m')
+    dutyfactor_ax = verticalDensityPlot(dutyfactor_ax, duty_factors, tick_locations, tick_labels)
+
+    plt.show()
+
+def specialLegs(collected_coordinates, gait_df, step_df, print_report, do_plots):
+
+    params = setupParameters()
+    coordination_threshold = params['coordination threshold']
+    if print_report:
+        print('\n##### Assessing coordination characteristics of special legs #####\n')
+    special_legs = collected_coordinates['special legs']
+    num_legs = collected_coordinates['num legs']
+
+    ###### contra offsets and duty factors of special legs######
+    comp_legs = special_legs[::-1] # legs on opposite sides of special legs
+    offsets = []
+    proportions = []
+    dutyfactors = []
+
+    for i, leg in enumerate(special_legs):
+        ref_leg_events = step_df[step_df['legID'] == leg]['UpTime'].values
+        comp_leg_events = step_df[step_df['legID'] == comp_legs[i]]['UpTime'].values
+        ref_leg_dutyfactors = step_df[step_df['legID'] == leg]['duty'].values
+        offsets, proportions, dutyfactors = getOffsets(offsets, proportions, dutyfactors, ref_leg_events, comp_leg_events, ref_leg_dutyfactors)
+    
+    # if a proportion is > 0.5, replace with 1-proportion
+    special_leg_offset_proportions = [1-x if x > 0.5 else x for x in proportions]
+
+    ##################### Assessing coordination characteristics of SPECIAL LEGS ####################
+    ### Get vector of swinging legs for each frame in this clip
+    up_legs = gait_df['swinging_leg'].values
+    up_legs = gaitFunctions.replaceNanNone(up_legs)
+
+    ###### swing overlap between special leg and a coordinated (usually anterior contralateral)
+    # NOT DONE IF species is HUMAN!
+    coordinated_leg_candidates = []
+
+    if collected_coordinates['species'] != 'human': 
+
+        # For each swing of a special leg, what proportion of that swing is a 'coordinated leg' also swinging?
+        special_coordinated_proportions = [np.array([]) for _ in range(len(special_legs))]
+        # pat = []
+        for i, leg in enumerate(special_legs):
+
+            # Get coordinated leg
+            coordinated_leg = getCoordinatedLeg(leg, num_legs)
+
+            # For each swing of this leg, get proportion of that swing where another leg is swinging
+            swing_together_proportions = gaitFunctions.getCoordinatedSwings(up_legs, leg, coordinated_leg)
+            coordinated_leg_candidates.append(coordinated_leg)
+            special_coordinated_proportions[i] = swing_together_proportions
+
+        # Add special leg coordination parameters to output dictionary (collected_coordinates)
+        special_collected_coordinates = {}
+        special_collected_coordinates['special leg contralateral phase offsets'] = special_leg_offset_proportions
+        special_collected_coordinates['special leg duty factors'] = dutyfactors
+        special_collected_coordinates['L special leg'] = special_legs[0]
+        special_collected_coordinates['R special leg'] = special_legs[1]
+        special_collected_coordinates['Coordinated leg for L'] = coordinated_leg_candidates[0]
+        special_collected_coordinates['Coordinated leg for R'] = coordinated_leg_candidates[1]
+        special_collected_coordinates['Special leg coordination threshold'] = coordination_threshold
+        special_collected_coordinates['L: proportions of overlap for each swing'] = special_coordinated_proportions[0]
+        special_collected_coordinates['R: proportions of overlap for each swing'] = special_coordinated_proportions[1]
+    
+    return special_collected_coordinates
+
+def analyzeSpecialLegCoordination(species, special_phase_offsets, special_duty_factors, 
+                                  left_proportions, right_proportions, print_report):
+    
+    params = setupParameters()
+    coordination_threshold = params['coordination threshold']
+    contra_duty_threshold = params['contra duty threshold']
+
+    ### Analyze phase offsets and duty factors to get common points ### 
+    # identify highest density point
+    peak_x, peak_y = highestDensityPoint(special_phase_offsets, special_duty_factors)
+
+    if peak_y > 0:
+        # Report percentage of contra vs. dutyfactor points that are within a threshold distance of the highest density point
+        contra_duty_threshold = params['contra duty threshold']
+        best_point, top_point_percentage = findBestPoint([(peak_x, peak_y)], list(zip(special_phase_offsets, special_duty_factors)), contra_duty_threshold)
+    else:
+        print('No point with top percentage for special legs - all are equivalent')
+        print('phase offsets:', special_phase_offsets)
+        print('duty factors:', special_duty_factors)
+        top_point_percentage = 1 / len(special_phase_offsets) * 100
+        
+    if print_report:
+        print('\n' + str(top_point_percentage) + '% of the ' + str(len(special_phase_offsets)) + 
+            ' points are within ' + str(contra_duty_threshold) + ' of the top contra-offset vs. duty factor point:')
+        print('   ' +  formatPointAsString((peak_x, peak_y)))
+        print()
+
+    ''' prepare dataframe for saving '''
+    special_analyzed_coordinates = {}
+    special_analyzed_coordinates['special leg num analyzed steps'] = len(special_phase_offsets)
+    special_analyzed_coordinates['contra offset vs duty factor top point'] = formatPointAsString((peak_x, peak_y))
+    special_analyzed_coordinates['threshold distance to top point'] = contra_duty_threshold
+    special_analyzed_coordinates['special leg coordination consistency index'] = top_point_percentage / 100 # closeness to top contra offset x duty factor point
+
+    ### analyze coordinated swings between special legs and a coordinated leg ###
+    jnk, special_legs = gaitFunctions.getLegLists(species, print_report)
+    num_legs = len(jnk) + len(special_legs)
+
+    coordinated_legs = [getCoordinatedLeg(leg, num_legs) for leg in special_legs]
+
+    pat = []
+    sides = ['left','right']
+
+    for i, side in enumerate([left_proportions, right_proportions]):
+        # Percent of swinging together above threshold:
+        # For all swings of reference leg, report % of swings where coordinated leg is also swinging, above a threshold
+        above_threshold = np.where(side >= coordination_threshold)[0]
+        percent_above_threshold = np.round(len(above_threshold) / len(side) * 100,1)
+        pat.append(percent_above_threshold)
+
+        if print_report:
+            print(str(percent_above_threshold) + '% of ' + sides[i] + ' swings have ' + coordinated_legs[i] + ' swinging at a threshold of ' + str(coordination_threshold))
+
+    # calculate total proportion of swings where swinging together is above the threshold
+    total_proportions = np.concatenate([left_proportions, right_proportions])
+    total_above_threshold = np.where(total_proportions >= coordination_threshold)[0]
+    total_percent_above_threshold = np.round(len(total_above_threshold) / len(total_proportions) * 100,1)
+    if print_report:
+        print(str(total_percent_above_threshold) + '% of special leg swings also have their coordinated leg swinging at a threshold of ' + str(coordination_threshold))
+
+    special_analyzed_coordinates['special leg coordinated swing index'] = total_percent_above_threshold / 100
+    special_analyzed_coordinates['L: # of swings analyzed for coordination'] = len(left_proportions)
+    special_analyzed_coordinates['R: # of swings analyzed for coordination'] = len(right_proportions)
+    special_analyzed_coordinates['special leg num analyzed steps'] = len(left_proportions) + len(right_proportions)
+    special_analyzed_coordinates['L: % of swings with other leg also swinging above the coordination threshold'] = pat[0]
+    special_analyzed_coordinates['R: % of swings with other leg also swinging above the coordination threshold'] = pat[1]
+
+    return special_analyzed_coordinates
+
+def plotSpecialLegs(special_collected_coordinates, special_analyzed_coordinates):
+    params = setupParameters()
+    contras = special_collected_coordinates['special leg contralateral phase offsets']
+    dutyfactors = special_collected_coordinates['special leg duty factors']
+    circlecenter = special_analyzed_coordinates['contra offset vs duty factor top point']
+    contra_duty_threshold = special_analyzed_coordinates['threshold distance to top point']
+    ax = heatmapOffsetDutyfactor(contras, dutyfactors)
+    ax = plotPointCircle(ax, circlecenter, contra_duty_threshold)
+    if params['plot scatter']:
+        ax.scatter(contras, dutyfactors, s=15, c='m')
+    plt.show()
+    
+def printDict(my_dict):
+    # print out data to see what is up
+    for k in my_dict.keys():
+        print(k, my_dict[k], '\n')
+
+def getOffsetProportions(step_df, coordinated_legs):
+    params = setupParameters()
+    # print('##### Assessing coordination between coordinated legs #####\n')
+    ### from coordinated legs, get contra offsets, ipsi offsets, and duty factors
+    ### Define ipsi and contra relationships, based on coordinated legs.
+    #     e.g. ipsi of L3 is L2, contra of L3 is R3
+    # if the 'firstlast' parameter is True, then we also consider the offset between the first leg and the last leg
+    
+    ipsi_legs, contra_legs = gaitFunctions.getOffsetRelationships(coordinated_legs, params['firstlast'])
+    
+    ### for each step of the coordinated legs, get phase offsets for ipsi & contra, duty factors, and speed
+    contra_swing_offset_proportions, ipsi_swing_offset_proportions, duty_factors, bodylength_speeds = getOffsetCoordinates(step_df, ipsi_legs, contra_legs)
+    
+    ### for contralateral offsets, just consider from one side
+    # that is, if the offset is > 0.5, set the offset to 1-offset
+    if params['contra one side']:
+        # print(' *** converting contralateral offsets so all are between 0 and 0.5 *** ')
+        # for some wiggle room on the plots 
+        # ... if contra_offset > 0.5 + 1/coordinated_legs/2, then contra_offset = 1 - contra_offset
+        contra_comp = 0.5 + (1 / len(coordinated_legs) * 0.5)
+        contra_swing_offset_proportions = [ 1-x if x > contra_comp else x for x in contra_swing_offset_proportions ]
+
+    # print('Made it to bottom of getOffsetProportions') # TESTING
+    return contra_swing_offset_proportions, ipsi_swing_offset_proportions, duty_factors, bodylength_speeds
+
+def makeCoordinates(contra_proportions, ipsi_proportions, duty_factors):
+    offset_coordinates = [(contra_proportions[i], ipsi) for i, ipsi in enumerate(ipsi_proportions)] 
+    coordinates3d = [(offset_coordinates[i][0], offset_coordinates[i][1], dutyfactor) 
+                        for i, dutyfactor in enumerate(duty_factors)]
+    return offset_coordinates, coordinates3d
+
+def getOffsets(offsets, proportions, dutyfactors, ref_leg_events, comp_leg_events, ref_leg_dutyfactors):
+    # code based on gaitFunctions.offsetsForLegEvents
+    for i, ref_event in enumerate(ref_leg_events[:-1]):
+        next_ref_event = ref_leg_events[i+1]
+        next_comp_idx = np.where(comp_leg_events>ref_event)[0]
+
+        if len(next_comp_idx) > 0:
+            next_comp_event = comp_leg_events[next_comp_idx[0]]
+            ref_cycle = next_ref_event-ref_event
+            comp_event_offset = next_comp_event-ref_event
+            comp_event_phase_proportion = comp_event_offset / ref_cycle
+
+            if comp_event_offset <= ref_cycle: 
+                offsets.append(comp_event_offset)
+                proportions.append(comp_event_phase_proportion)
+                dutyfactors.append(ref_leg_dutyfactors[i])
+
+    return offsets, proportions, dutyfactors
+
+def countIcps(closest_icps, offset_coordinates, print_report=True):
+    # make dictionary where key = ICP coordinate from the grid, value = list of closest offset coordinates from the data
+    icp_lists = {} # could do dictionary comprehension instead of the loops below
+    for i,point in enumerate(closest_icps):
+        if point in icp_lists.keys():
+            icp_lists[point].append(offset_coordinates[i])
+        else:
+            icp_lists[point] = [offset_coordinates[i]]
+    
+    icp_counts = {point: len(icp_lists[point]) for point in icp_lists.keys()}
+    icp_count_list = sorted( ((v,k) for k,v in icp_counts.items()), reverse=True) 
+
+    if print_report:
+        print()
+        print('Counts of offset points within each grid square:')
+        for count_point in icp_count_list:
+            count = count_point[0]
+            point = count_point[1]
+            x_val = np.round(point[0],3)
+            y_val = np.round(point[1],3)
+            print('  ' + str(count) + ' (' + str(x_val) + ', ' + str(y_val) + ')')
+        print()
+
+    return icp_counts, icp_count_list
+
+def formatPointAsString(point):
+    formatted_coordinates = [str(np.round(coordinate,3)) for coordinate in point]
+    formatted_point = '(' + ', '.join(formatted_coordinates) + ')'
+    return formatted_point
+
+def highestDensityPoint(x_data, y_data):
+    # totally cribbed this from AI answer on Google Search. Feel somewhat guilty about it. 
+    # Googled: "python find highest density in set of points"
+    x_data = np.array(x_data)
+    y_data = np.array(y_data)
+    xy = np.vstack([x_data, y_data])
+    try:
+        kernel = stats.gaussian_kde(xy)
+    except:
+        print(' *** Cannot calculate gaussian kernal for special leg data ***\n')
+        print(' *** Setting best point as mean ***\n')
+        print('x data:', x_data)
+        print('mean x', np.mean(x_data))
+        print()
+        print('y data:', y_data)
+        print('mean y', np.mean(y_data))
+        return (np.mean(x_data), np.mean(y_data))
+
+    ##### Evaluate the density on a grid
+    # Create a fine grid for evaluation
+    x_grid = np.linspace(x_data.min() - 1, x_data.max() + 1, 100)
+    y_grid = np.linspace(y_data.min() - 1, y_data.max() + 1, 100)
+    X, Y = np.meshgrid(x_grid, y_grid)
+
+    # Evaluate the KDE on the grid points
+    Z = kernel.evaluate(np.vstack([X.ravel(), Y.ravel()]))
+    Z = Z.reshape(X.shape)
+
+    ##### Find the maximum density and its coordinates
+    max_density_index = np.argmax(Z)
+    # Convert 1D index back to 2D coordinates using numpy.unravel_index
+    max_density_coords_index = np.unravel_index(max_density_index, Z.shape)
+
+    # Get the coordinates of the highest density point
+    peak_x = X[max_density_coords_index]
+    peak_y = Y[max_density_coords_index]
+    # peak_density = Z[max_density_coords_index] # do not really need this . . . 
+
+    return peak_x, peak_y
+
+def plotPointCircle(ax, point, threshold, circcolor = 'r'):
+    # print('plotting circle', point) # 
+    try:
+        point = eval(point)
+    except:
+        point = point
+    circle1 = plt.Circle(point, threshold, color=circcolor, fill=False, linestyle = 'dashed', linewidth = 1)
+    ax.add_patch(circle1)
+    return ax
+
+def findBestPoint(target_points, sample_points, threshold):
+    # given a set of target_points
+    # find the single target point (best_target) within that set that has best % of sample_points within a threshold distance
+    # ... see highestDensityPoint here for finding the single point of highest density given a set of coordinates
+    match_percentage = 0
+    for target in target_points:
+        distances_to_target = np.array([math.dist(point, target) for point in sample_points])
+        within_threshold = np.where(distances_to_target<=threshold)
+        threshold_percentage = np.round(len(within_threshold[0]) / len(sample_points) * 100, 1)
+        if threshold_percentage > match_percentage:
+            best_target = target
+            match_percentage = threshold_percentage
+    return best_target, match_percentage
+
+def getOffsetCoordinates(step_df, ipsi_legs, contra_legs):
+    # code modified from swingTimingProportions in gaitFunctions to get paired offsets (contra and ipsi) for each step
+
+    ipsi_swing_offset_proportions = []
+    contra_swing_offset_proportions = []
+    duty_factors = []
+    bodylength_speeds = []
+
+    # for each leg, get ipsi offsets, contra offsets, and duty factors for each step
+    for ref_leg in ipsi_legs.keys():
+
+        # print('hi',ref_leg, ipsi_legs[ref_leg], contra_legs[ref_leg]) # TESTING OK
+        ref_leg_swings = step_df[step_df['legID'] == ref_leg]['UpTime'].values
+        anterior_leg_swings = step_df[step_df['legID'] == ipsi_legs[ref_leg]]['UpTime'].values
+        opposite_leg_swings = step_df[step_df['legID'] == contra_legs[ref_leg]]['UpTime'].values
+        ref_leg_dutyfactors = step_df[step_df['legID'] == ref_leg]['duty'].values
+        median_bodylength = np.median(step_df['average_critter_length'].values) # in pixels
+        ref_leg_gaitcycles = step_df[step_df['legID'] == ref_leg]['gait'].values
+        ref_leg_speeds = step_df[step_df['legID'] == ref_leg]['speed_during_step'].values # in pixels / sec
+
+        reflegdata = False
+
+        for i, ref_swing in enumerate(ref_leg_swings):#[:-1]):
+
+            # next_ref_swing = ref_leg_swings[i+1]
+            next_ant_idx = np.where(anterior_leg_swings>ref_swing)[0]
+            next_opp_idx = np.where(opposite_leg_swings>ref_swing)[0]
+            
+            if len(next_ant_idx) > 0 and len(next_opp_idx) > 0:
+               
+                next_ant_swing = anterior_leg_swings[next_ant_idx[0]]
+                next_opp_swing = opposite_leg_swings[next_opp_idx[0]]
+                
+                ref_cycle = ref_leg_gaitcycles[i]
+                # ref_cycle = next_ref_swing-ref_swing
+                
+                # get offsets in time units
+                ant_swing_offset = next_ant_swing-ref_swing
+                opp_swing_offset = next_opp_swing-ref_swing
+                # print(ref_leg, ref_cycle, ant_swing_offset, opp_swing_offset) # testing
+                
+                # convert offsets to proportion of phase by dividing by gait cycle
+                ant_swing_phase_proportion = ant_swing_offset / ref_cycle
+                opp_swing_phase_proportion = opp_swing_offset / ref_cycle
+                
+                # compare offset to cycle, or proportion to 1
+                if ant_swing_offset <= ref_cycle and opp_swing_offset < ref_cycle:
+                    ipsi_swing_offset_proportions.append(ant_swing_phase_proportion) 
+                    contra_swing_offset_proportions.append(opp_swing_phase_proportion)
+                    duty_factors.append(ref_leg_dutyfactors[i])
+                    bodylength_speeds.append(ref_leg_speeds[i] / median_bodylength)
+                    reflegdata = True
+                    # print(ref_leg, ref_cycle, ant_swing_offset, opp_swing_offset, ref_leg_dutyfactors[i]) # testing
+        
+        # done with this leg ... make sure it has data
+        if reflegdata == False:
+            print('    No data available for ' + ref_leg)
+            return
+    # print('finished getOffsetCoordinates') # testing
+    return contra_swing_offset_proportions, ipsi_swing_offset_proportions, duty_factors, bodylength_speeds
+
+def verticalDensityPlot(ax, data,  tick_locations, tick_labels):
+    sns.kdeplot(y=data, ax=ax, color='gray', fill=True)
+    ax.set_yticks(tick_locations, tick_labels)
+    ax.set_xticks([])
+    ax.set_xlabel('')
+    for side in ['top','right','bottom']:
+        ax.spines[side].set_visible(False)
+    ax.set_ylabel('Duty Factor', fontsize=14)
+    return ax
+
+def threeHeatMaps(data,labels):
+    f,(ax1,ax2,ax3) = plt.subplots(1,3,figsize=(9,3), constrained_layout=True)
+    ax1 = plotHeatMap(ax=ax1, xdata=data[0], ydata=data[1])
+    ax2 = plotHeatMap(ax=ax2, xdata=data[0], ydata=data[2])
+    ax3 = plotHeatMap(ax=ax3, xdata=data[1], ydata=data[2])
+    for ax in [ax1,ax2]:
+        ax.set_xlabel(labels[0])
+    for ax in [ax2,ax3]:
+        ax.set_ylabel(labels[2])
+    ax3.set_xlabel(labels[1])
+    ax1.set_ylabel(labels[1])
+    for ax in [ax1,ax2,ax3]:
+        ax.set_xlim([0,1])
+        ax.set_ylim([0,1])
+        ax.set_aspect('equal', adjustable='box')
+    return f
+
+def plotHeatMap(ax, xdata, ydata, levels = 50, fill=True, colormap = 'Grays', thresh=0):
+    cmap = plt.get_cmap(colormap) 
+    ax_background = cmap(0)
+
+    ax = sns.kdeplot(ax=ax, x=xdata, y=ydata, fill=fill, cmap=cmap, thresh=thresh, levels=levels)
+    ax.set_facecolor(ax_background)
+    return ax
+
+def plotOffsetHeatMap(ax, coordinated_legs, contra_swing_offset_proportions, ipsi_swing_offset_proportions, threshold, contra_one_side=True, colormap_name='Grays'):
+
+    stepsize = 1/len(coordinated_legs)
+    halfstepsize = stepsize/2
+
+    if contra_one_side:
+        contra_swing_offset_proportions = [1-x if x >= 0.5 + halfstepsize else x for x in contra_swing_offset_proportions]
+        maxbound = 0.51 + threshold
+    else:
+        maxbound = 1 + halfstepsize
+
+    ax = plotHeatMap(ax=ax, xdata=contra_swing_offset_proportions, ydata=ipsi_swing_offset_proportions, 
+                    fill=True, colormap=colormap_name, thresh=0, levels=50)
+    # ax.scatter(contra_swing_offset_proportions, ipsi_swing_offset_proportions) # testing
+
+    tick_locations, tick_labels = getFractionTicks(len(coordinated_legs))
+    ax.set_xticks(tick_locations, tick_labels)
+    ax.set_yticks(tick_locations, tick_labels)
+
+    ax.set_xlabel('Contralateral Offset', fontsize=14)
+    ax.set_ylabel('Ipsilateral Offset', fontsize=14)
+    ax.set_xlim([0-halfstepsize, maxbound])
+    ax.set_ylim([0-halfstepsize, 1+halfstepsize])
+    ax.set_aspect('equal', adjustable='box')
+    ax.set_title('Coordinated Legs', fontsize=16)
+
+    return ax, tick_locations, tick_labels
+
+def overlayGrid(ax, num_legs, linecol = 'g'):
+    stepsize = 1/num_legs
+    halfstepsize = stepsize/2
+    for i in np.arange(0, 1+stepsize, stepsize):
+        ax.plot([0-halfstepsize, 1+halfstepsize], [i-halfstepsize, i-halfstepsize], linewidth=1, color=linecol)
+        ax.plot([i-halfstepsize, i-halfstepsize], [0-halfstepsize, 1+halfstepsize], linewidth=1, color=linecol)
+    return ax
+
+def getFractionTicks(num_legs):
+
+    # Define the numerical locations for the ticks
+    tick_locations = [x/num_legs for x in np.arange(num_legs+1)]
+
+    # get the labels
+    if num_legs == 2:
+        tick_labels = [0, r'$\frac{1}{2}$', 1]
+    elif num_legs == 4:
+        tick_labels = [0, r'$\frac{1}{4}$', r'$\frac{1}{2}$',
+                    r'$\frac{3}{4}$', 1]
+    elif num_legs == 6:
+        tick_labels = [0, r'$\frac{1}{6}$', r'$\frac{1}{3}$',
+                    r'$\frac{1}{2}$', r'$\frac{2}{3}$',
+                    r'$\frac{5}{6}$', 1]
+    elif num_legs == 8:
+        tick_labels = [0, r'$\frac{1}{8}$', r'$\frac{1}{4}$',
+                    r'$\frac{3}{8}$', r'$\frac{1}{2}$',
+                    r'$\frac{5}{8}$', r'$\frac{3}{4}$',
+                    r'$\frac{7}{8}$', 1]
+    else:
+        print('Do not know how many legs to label')
+        tick_labels = [str(x) for x in tick_locations]
+    return tick_locations, tick_labels
+
+def icpCoordinates(leg_number):
+    '''
+    Docstring for icpCoordinates
+    
+    :param leg_number: number of legs in the critter
+
+    Output: matrix of tuples = fraction coordinates for that leg number
+    '''
+
+    increment = 1/leg_number
+    start = - leg_number / 2
+    mat_size = leg_number + 1
+    fractions = [x*increment for x in np.arange(mat_size)]
+
+    xcoords = np.array(fractions * mat_size)
+    ycoords = np.zeros(len(xcoords))
+
+    start_ind = 0
+    for x in np.arange(mat_size):
+        ycoords[start_ind:start_ind+mat_size] = fractions[x]
+        start_ind += mat_size
+    
+    gridded_icp_coordinates = list(zip(xcoords,ycoords))
+    return gridded_icp_coordinates
+
+def closestPoint(point,coordinates):
+    distances = [math.dist(point, c) for c in coordinates]
+    min_index = np.argmin(distances)
+    return coordinates[min_index]
+
+#### functions for special legs
+
+def heatmapOffsetDutyfactor(single_side_proportions, dutyfactors, colormap_name = 'Grays'):
+
+    cmap = plt.get_cmap(colormap_name) 
+    ax_background = cmap(0)   
+
+    f,ax = plt.subplots(1,1,figsize=(6,6))
+    ax = sns.kdeplot(ax=ax, x=single_side_proportions, y=dutyfactors, 
+                    fill=True, cmap=colormap_name, thresh=0, levels=50, warn_singular=False)
+    # ax.scatter(contra_swing_offset_proportions, ipsi_swing_offset_proportions) # testing
+
+    ax.set_xlabel('Contralateral Offset', fontsize=14)
+    ax.set_ylabel('Duty Factor', fontsize=14)
+    ax.set_xlim([0, 0.55])
+    ax.set_ylim([0, 1])
+    ax.set_aspect('equal', adjustable='box')
+    ax.set_facecolor(ax_background)
+    ax.set_title('Special Legs', fontsize=16)
+
+    return ax
+
+def getCoordinatedLeg(special_leg, num_legs):
+
+    num_lateral_legs = int(num_legs/2)
+    segment = int(special_leg[1])
+
+    if 'L' in special_leg:
+        coordinated_side = 'R'
+    else:
+        coordinated_side = 'L'
+
+    if segment == 1:
+        try:
+            coordinated_leg = coordinated_side + str(2)
+        except:
+            exit('Cannot find a coordinated leg for ' + special_leg)
+    else:
+        try:
+            coordinated_leg = coordinated_side + str(segment-1)
+        except:
+            exit('Cannot find a coordinated leg for ' + special_leg)
+
+    # print('coordinated leg is ' + coordinated_leg) testing
+    return coordinated_leg
+
+if __name__== "__main__":
+
+    ##### When run on its own, gets the dataframe and species from a movie clip
+    if len(sys.argv) > 1:
+        movie_file = sys.argv[1]
+    else:
+        movie_file = gaitFunctions.selectFile(['mp4','mov'])
+
+    ### load data and get ready #####
+    # make sure this clip has an excel file
+    excel_file_exists, excel_filename = gaitFunctions.checkForExcel(movie_file)
+
+    # get species from excel file for this clip
+    species = gaitFunctions.getSpecies(movie_file)     
+
+    # load the step_timing data into a dataframe        
+    step_df = gaitFunctions.loadStepData(movie_file, excel_filename)
+
+     # load the gait_styles data into a dataframe
+    gait_df = gaitFunctions.loadGaitData(movie_file, excel_filename)
+
+    # run the main function for coordination
+    collected_coordinates = main(species, step_df, gait_df, do_plots=True, print_report=True)
+    parameters = list(collected_coordinates.keys())
+    values = [collected_coordinates[k] for k in parameters]
+    coord_df = pd.DataFrame({'Parameters':parameters, 'Values':values})
+
+    ### add coordination data to excel file ... 
+    print('Adding coordination data to ' + excel_filename + '\n')
+    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+            coord_df.to_excel(writer, index=False, sheet_name='coordination')
