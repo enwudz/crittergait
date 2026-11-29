@@ -1,7 +1,130 @@
-Code from www.github.com/enwudz/gait was copied to here on 21Oct24
+# crittergait
 
-The <b>gait</b> repository will remain UNCHANGED since publication of Anderson et al. paper.
+Video-based tracking of walking animals, from whole-body paths to individual leg movements.
 
-New code goes here.
+crittergait follows a walking animal through a video clip and measures its locomotion: path, speed, stops, turns and cruising, then the timing of every step of every leg, step kinematics, interleg coordination and gait styles. It was built for tardigrades, but the tracking learns the animal's size from each video, and the leg analysis works for 2-, 4-, 6- and 8-legged animals.
 
+crittergait is the continuation of [enwudz/gait](https://github.com/enwudz/gait), which holds the code exactly as used in Anderson et al. (2024) (see [Citation](#citation)). Use gait to reproduce that paper, and crittergait for new work.
 
+## What's new since gait
+
+- **Automatic tracking that copes with real videos.**
+  - The pixel threshold and the animal's size are learned from each clip.
+  - The animal is told apart from drifting debris by its size, smooth path and heading.
+  - Each frame is labeled ok, lookalike, ambiguous, size, edge, jump or lost, and the tracking confidence is the percentage of ok frames.
+  - Head direction is recorded, and brightness changes are corrected for.
+- **Faster:** the background is built in seconds instead of minutes, objects are found at half resolution, and step plots draw about 13× faster.
+- **Group definition of cruising:** at least 3 s at or above 80% of the average speed of the active animals in a folder.
+- **trackBatch:** one menu for the whole pipeline. It shows what's done for each clip, runs batches without stopping, carries on past failed clips, and keeps a log.
+- **plotClip:** every plot for every clip in one window, with buttons and keyboard shortcuts.
+- **More preparation tools:** time-stamp raw videos, cut them into clips, crop images of the animal.
+- **Coordination analysis and step simulation:** `coordination.py`, `stepSimulator.py`.
+- **A test for the tracker:** `testAutoTracker.py`.
+
+## Requirements
+
+- Python 3
+- `numpy`, `pandas`, `scipy`, `matplotlib`, `seaborn`, `opencv-python`, `openpyxl`
+- [`ffmpeg`](https://ffmpeg.org/), only for turning saved frames into movies
+
+```bash
+pip install numpy pandas scipy matplotlib seaborn opencv-python openpyxl
+```
+
+The interactive tools open windows, so run them on a computer with a display.
+
+## Quick start
+
+Put the code folder on your `PYTHONPATH` (or call the scripts by their full path), go to a folder of videos, and run:
+
+```bash
+python trackBatch.py
+```
+
+The menu steps through the pipeline. For each step it shows how many clips are done, and it suggests the next step:
+
+```
+  PREPARE VIDEOS
+    1  timeStamper    time-stamp raw videos, make excel files
+    2  splitMovie     cut clips using the 'clip times' sheet
+    3  grabCritter    crop a nice frame of the animal
+  TRACK THE PATH
+    4  autoTracker    track the path, then analyze it
+    5  clickerTracker track by clicking (if autoTracker fails)
+    6  analyzeTrack   analyze paths (stop speed, group cruising)
+    7  manual sizer   measure length and width by hand
+  STEPS
+    8  frameStepper   record leg up/down times (one clip)
+    9  analyzeSteps   step timing and gait styles
+  LOOK
+    p  plotClip       look at the plots for all clips
+```
+
+To choose clips, type **n** (every clip not done yet), **a** (all), **3**, **2-5**, **5-** or **1,3,7**. `python trackBatch.py status` prints a table of what has been done for each clip.
+
+Each script also runs on its own, for example:
+
+```bash
+python autoTracker.py clip.mp4            # track (threshold chosen automatically), then analyze
+python plotClip.py                        # browse the plots for every clip in this folder
+python analyzeTrack.py group              # group definition of cruising for this folder
+python frameStepper.py clip.mp4           # record leg down/up times, frame by frame
+python analyzeSteps.py clip.mp4           # step kinematics and gait styles
+python combineClips.py                    # combine all clips in a folder into one workbook
+```
+
+## How it works
+
+Every clip (`clip.mp4` or `clip.mov`) gets an Excel workbook with the same name (`clip.xlsx`). Each step adds sheets to it:
+
+| Sheet | Made by | Contents |
+|---|---|---|
+| `identity` | timeStamper / initializeClip | date, sample, individual, species, fps, frames, from the file name; check and edit |
+| `pathtracking` | autoTracker or clickerTracker, then analyzeTrack | position, size, heading and tracking status in each frame; speed, stops, turns |
+| `path_stats` | analyzeTrack | clip summary: distance, speed, stops, turns, cruise bouts, tracking confidence |
+| `steptracking_<start>-<end>` | frameStepper | leg down and up times for one cruise bout |
+| `step_timing`, `step_stats`, `gait_styles` | analyzeSteps | every step's kinematics, per-leg averages, gait style in each frame |
+
+File names like `20260607-s08-t09_036-060.mp4` (date, sample, individual, clip start-end in seconds) are read automatically. Clips of the same individual are grouped by the part before the underscore.
+
+The full pipeline, every setting, the tracking statuses and the known limits are in the **[user guide](USER_GUIDE.md)**.
+
+## Scripts
+
+| Stage | Scripts |
+|---|---|
+| Run everything | `trackBatch.py` |
+| Prepare videos | `timeStamper.py`, `splitMovie.py`, `grabCritter.py`, `initializeClip.py` |
+| Track the path | `autoTracker.py`, `clickerTracker.py`, `analyzeTrack.py`, `batchclipManualMeasurements.py`, `manualCritterMeasurement.py`, `measureImage.py` |
+| Steps and coordination | `frameStepper.py`, `analyzeSteps.py`, `coordination.py`, `combineCoordination.py` |
+| Combine and compare | `combineClips.py`, `compareGroups.py`, `cruiseSummaries.py` |
+| Plots and movies | `plotClip.py`, `demoTracking.py`, `rotaZoomer.py`, `boxWalker.py`, `walkaPalooza.py`, `legAnimator.py`, `makeMovieFromImages.py` |
+| Simulation | `stepSimulator.py`, `griddedICPs.py` |
+| Shared code | `gaitFunctions.py`, `plotStyles.py` |
+| Testing | `testAutoTracker.py` |
+
+A few older or one-off scripts are kept for reference: `runClip.py`, `retrack.py`, `legacyStepTracking.py`, `batchRename.py`, `batchMeasurement.py`, `qcStepTracking.py`, `saveFramesSplitMovie.py` and `saveFramestimeStamper.py`. The user guide says which ones.
+
+## Testing the tracker
+
+After changing `autoTracker.py`, run:
+
+```bash
+python testAutoTracker.py clip.mp4
+```
+
+on a clip that tracks cleanly. The script makes nine harder versions of the clip: specks, animal-sized debris, low and high contrast, noise, flicker, and the animal walking out of view. It checks that the track stays on the animal and that problem frames are flagged.
+
+## Citation
+
+If you use this code, please cite:
+
+```
+Anderson EM, Houck SG, Conklin CL, Tucci KL, Rodas JD, Mori KE, Armstrong LJ,
+Illingworth VB, Lo T-W, Woods IG (2024) Comparative analysis of tardigrade
+locomotion across life stage, species, and disulfiram treatment.
+PLoS ONE 19(9): e0310738. https://doi.org/10.1371/journal.pone.0310738
+```
+
+Step-by-step protocols for data collection and the original scripts are on protocols.io:
+https://dx.doi.org/10.17504/protocols.io.kxygxy8nwl8j/v1
