@@ -171,7 +171,7 @@ def add_head(ax, num_segments, critter = 'tardigrade'):
 def getLegSwings(up_down_times, frame_times):    
     ## get legs, with specified leg order
     num_legs = len(up_down_times)
-    legs = gaitFunctions.get_leg_list(num_legs)
+    legs = gaitFunctions.getLegNames(num_legs)
     legs = [x for x in legs if x in up_down_times.keys()]
     
     # get leg matrix
@@ -209,7 +209,7 @@ def getLegSwings(up_down_times, frame_times):
 def load_movie_steps():
     movie_file = gaitFunctions.selectFile(['mp4','mov'])
     frame_times = gaitFunctions.getFrameTimes(movie_file)
-    excel_file_exists, excel_filename = gaitFunctions.check_for_excel(movie_file.split('.')[0]) 
+    excel_file_exists, excel_filename = gaitFunctions.checkForExcel(movie_file) 
     mov_data, excel_filename = gaitFunctions.loadUpDownData(excel_filename)
     up_down_times, last_event = gaitFunctions.getUpDownTimes(mov_data)
     return up_down_times, frame_times
@@ -325,7 +325,7 @@ def drawLegs(ax, critter, swingextents, legstates):
     curve_buffer = 0.05 # fraction of segment height
     
     # get a list of legs that we need to worry about here
-    all_legs = gaitFunctions.get_leg_list(10)
+    all_legs = gaitFunctions.getLegNames(10)
     legs = [x for x in all_legs if x in swingextents.keys()]
 
     # set up number of body segments, depending on number of legs

@@ -35,7 +35,6 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import plotStyles
 import seaborn as sns
-import math
 from scipy import stats
 
 def setupParameters():
@@ -49,12 +48,20 @@ def setupParameters():
     params['plot grid'] = True # overlay grid on the heatmap plot
     params['plot scatter'] = False # add scatter of all offset intersections
     params['contra duty threshold'] = params['icp threshold']  # threshold distance to top intersection of contra vs. dutyfactor
+    params['duty factor weight'] = 1.0 # weight of duty factor (vs. the phase offsets) in 3D distances: 1 = same weight
+    params['cruising only'] = True # only use steps taken while cruising (cruising_during_step, from analyzeSteps)
     return params
+
+def cruising(steps):
+    ''' True for each step taken while cruising (all True if there is no cruising_during_step column) '''
+    if 'cruising_during_step' not in steps.columns or not setupParameters()['cruising only']:
+        return np.ones(len(steps), dtype=bool)
+    return (steps['cruising_during_step'] == True).values
 
 def main(species, step_df, gait_df, print_report=False, do_plots=False):   
     collected_coordinates = collectCoordinates(species, step_df, print_report)
     collected_coordinates, gridded_icp_counts = countPointsInICPs(collected_coordinates, print_report)
-    analyzed_coordinates = analyzeCoordinates(collected_coordinates['num legs'], 
+    analyzed_coordinates = analyzeCoordinates(len(collected_coordinates['coordinated legs']), 
                                               collected_coordinates['contralateral phase offsets'], 
                                               collected_coordinates['ipsilateral phase offsets'], 
                                               collected_coordinates['duty factors'], 
@@ -159,6 +166,9 @@ def countPointsInICPs(collected_coordinates, print_report=False):
     return collected_coordinates, gridded_icp_counts
 
 def analyzeCoordinates(num_legs, contras, ipsis, duty_factors, blspeeds, print_report=True):
+    '''
+    num_legs = number of COORDINATED legs (e.g. 6 for a tardigrade): sets the grid of ICP points
+    '''
 
     params = setupParameters()
 
@@ -195,11 +205,17 @@ def analyzeCoordinates(num_legs, contras, ipsis, duty_factors, blspeeds, print_r
     
     ### Also considering DUTY FACTOR to make point in THREE dimensions!
     mean_df = np.mean(duty_factors)
-    best_3d, top_3d_percentage = findBestPoint([(peak_x, peak_y, mean_df)],
-                                                coordinates3d, icp_threshold)
+    # (duty factor is multiplied by 'duty factor weight' when measuring distances in 3D)
+    weight = np.array([1, 1, params['duty factor weight']])
+    weighted3d = np.asarray(coordinates3d, float) * weight
+    best_3d = (peak_x, peak_y, mean_df)
+    jnk, top_3d_percentage = findBestPoint([tuple(np.array(best_3d) * weight)], weighted3d, icp_threshold)
+
+    # 2D coordination index: from the phase offsets only (no duty factor)
+    distances_to_best_2d = np.linalg.norm(np.asarray(offset_coordinates, float) - np.array([peak_x, peak_y]), axis=1)
 
     # find mean distance to best_3d point = defines coordination index
-    distances_to_best_3d = np.array([math.dist(point, best_3d) for point in coordinates3d])
+    distances_to_best_3d = np.linalg.norm(weighted3d - np.array(best_3d) * weight, axis=1)
 
     # print stuff out
     if print_report:
@@ -218,6 +234,7 @@ def analyzeCoordinates(num_legs, contras, ipsis, duty_factors, blspeeds, print_r
         print('\n#### Coordination Index ##############')
         print('Mean distance to best 3D point: ', np.round(np.mean(distances_to_best_3d),3))
         print('3D coordination index:          ', 1-np.round(np.mean(distances_to_best_3d),3))
+        print('2D coordination index (offsets only):', 1-np.round(np.mean(distances_to_best_2d),3))
         print('######################################\n')
     
     ### collect the data to return
@@ -227,12 +244,14 @@ def analyzeCoordinates(num_legs, contras, ipsis, duty_factors, blspeeds, print_r
     analyzed_coordinates['mean duty factor in analyzed steps'] = mean_df
     analyzed_coordinates['mean bodylength speed in analyzed steps'] = np.mean(blspeeds)
     analyzed_coordinates['best 2d point'] = formatPointAsString(best_icp)
-    analyzed_coordinates['top icp percentage'] = top_icp_percentage
+    analyzed_coordinates['% steps near densest point'] = top_icp_percentage  # within icp threshold (0.15) of the densest 2D point
     analyzed_coordinates['top icp gridpoint'] = formatPointAsString(top_icp_gridpoint)
-    analyzed_coordinates['top 3d percentage'] = top_3d_percentage
+    analyzed_coordinates['% steps near densest 3d point'] = top_3d_percentage
     analyzed_coordinates['best 3d point'] = formatPointAsString(best_3d)
     analyzed_coordinates['mean dist to 3d point'] = np.round(np.mean(distances_to_best_3d),3)
     analyzed_coordinates['3d coordination index'] = 1-np.round(np.mean(distances_to_best_3d),3)
+    analyzed_coordinates['mean dist to 2d point'] = np.round(np.mean(distances_to_best_2d),3)
+    analyzed_coordinates['2d coordination index'] = 1-np.round(np.mean(distances_to_best_2d),3)
     return analyzed_coordinates
 
 def coordinationPlots(collected_coordinates):
@@ -298,7 +317,10 @@ def specialLegs(collected_coordinates, gait_df, step_df, print_report, do_plots)
         ref_leg_events = step_df[step_df['legID'] == leg]['UpTime'].values
         comp_leg_events = step_df[step_df['legID'] == comp_legs[i]]['UpTime'].values
         ref_leg_dutyfactors = step_df[step_df['legID'] == leg]['duty'].values
-        offsets, proportions, dutyfactors = getOffsets(offsets, proportions, dutyfactors, ref_leg_events, comp_leg_events, ref_leg_dutyfactors)
+        ref_leg_cruising = cruising(step_df[step_df['legID'] == leg])
+        comp_leg_cruising = cruising(step_df[step_df['legID'] == comp_legs[i]])
+        offsets, proportions, dutyfactors = getOffsets(offsets, proportions, dutyfactors, ref_leg_events, comp_leg_events,
+                                                       ref_leg_dutyfactors, ref_leg_cruising, comp_leg_cruising)
     
     # if a proportion is > 0.5, replace with 1-proportion
     special_leg_offset_proportions = [1-x if x > 0.5 else x for x in proportions]
@@ -311,6 +333,9 @@ def specialLegs(collected_coordinates, gait_df, step_df, print_report, do_plots)
     ###### swing overlap between special leg and a coordinated (usually anterior contralateral)
     # NOT DONE IF species is HUMAN!
     coordinated_leg_candidates = []
+    special_collected_coordinates = {}
+    special_collected_coordinates['special leg contralateral phase offsets'] = special_leg_offset_proportions
+    special_collected_coordinates['special leg duty factors'] = dutyfactors
 
     if collected_coordinates['species'] != 'human': 
 
@@ -322,15 +347,14 @@ def specialLegs(collected_coordinates, gait_df, step_df, print_report, do_plots)
             # Get coordinated leg
             coordinated_leg = getCoordinatedLeg(leg, num_legs)
 
-            # For each swing of this leg, get proportion of that swing where another leg is swinging
-            swing_together_proportions = gaitFunctions.getCoordinatedSwings(up_legs, leg, coordinated_leg)
+            # For each swing of this leg (in a cruising step), get proportion of that swing where another leg
+            # is swinging (counting only swings of that leg in its cruising steps)
+            swing_together_proportions = gaitFunctions.getCoordinatedSwings(cruisingSwingsOnly(up_legs, gait_df, step_df, [leg, coordinated_leg]),
+                                                                            leg, coordinated_leg)
             coordinated_leg_candidates.append(coordinated_leg)
             special_coordinated_proportions[i] = swing_together_proportions
 
         # Add special leg coordination parameters to output dictionary (collected_coordinates)
-        special_collected_coordinates = {}
-        special_collected_coordinates['special leg contralateral phase offsets'] = special_leg_offset_proportions
-        special_collected_coordinates['special leg duty factors'] = dutyfactors
         special_collected_coordinates['L special leg'] = special_legs[0]
         special_collected_coordinates['R special leg'] = special_legs[1]
         special_collected_coordinates['Coordinated leg for L'] = coordinated_leg_candidates[0]
@@ -387,8 +411,9 @@ def analyzeSpecialLegCoordination(species, special_phase_offsets, special_duty_f
     for i, side in enumerate([left_proportions, right_proportions]):
         # Percent of swinging together above threshold:
         # For all swings of reference leg, report % of swings where coordinated leg is also swinging, above a threshold
+        side = np.asarray(side, dtype=float)
         above_threshold = np.where(side >= coordination_threshold)[0]
-        percent_above_threshold = np.round(len(above_threshold) / len(side) * 100,1)
+        percent_above_threshold = np.round(len(above_threshold) / len(side) * 100,1) if len(side) else np.nan
         pat.append(percent_above_threshold)
 
         if print_report:
@@ -397,7 +422,8 @@ def analyzeSpecialLegCoordination(species, special_phase_offsets, special_duty_f
     # calculate total proportion of swings where swinging together is above the threshold
     total_proportions = np.concatenate([left_proportions, right_proportions])
     total_above_threshold = np.where(total_proportions >= coordination_threshold)[0]
-    total_percent_above_threshold = np.round(len(total_above_threshold) / len(total_proportions) * 100,1)
+    total_percent_above_threshold = (np.round(len(total_above_threshold) / len(total_proportions) * 100,1)
+                                     if len(total_proportions) else np.nan)
     if print_report:
         print(str(total_percent_above_threshold) + '% of special leg swings also have their coordinated leg swinging at a threshold of ' + str(coordination_threshold))
 
@@ -458,13 +484,39 @@ def makeCoordinates(contra_proportions, ipsi_proportions, duty_factors):
                         for i, dutyfactor in enumerate(duty_factors)]
     return offset_coordinates, coordinates3d
 
-def getOffsets(offsets, proportions, dutyfactors, ref_leg_events, comp_leg_events, ref_leg_dutyfactors):
+def cruisingSwingsOnly(up_legs, gait_df, step_df, legs):
+    '''
+    up_legs (the swinging legs in each frame, e.g. 'L2_R4'), keeping each of these legs
+    only in frames that are in the swing of one of its cruising steps
+    '''
+    if 'frametimes' not in gait_df.columns:
+        return up_legs
+    times = gait_df['frametimes'].values.astype(float)
+    up_legs = [str(frame) for frame in up_legs]
+    for leg in legs:
+        leg_steps = step_df[step_df['legID'] == leg]
+        is_cruising = cruising(leg_steps)
+        if is_cruising.all():
+            continue
+        keep = np.zeros(len(times), dtype=bool)
+        for up, swing in zip(leg_steps['UpTime'].values[is_cruising], leg_steps['swing'].values[is_cruising]):
+            if np.isfinite(swing):
+                keep |= (times >= up - 1e-6) & (times < up + swing - 1e-6)
+        up_legs = [frame if keep[i] else '_'.join(x for x in frame.split('_') if x != leg)
+                   for i, frame in enumerate(up_legs)]
+    return np.array(up_legs, dtype=object)
+
+def getOffsets(offsets, proportions, dutyfactors, ref_leg_events, comp_leg_events, ref_leg_dutyfactors,
+               ref_leg_cruising=None, comp_leg_cruising=None):
     # code based on gaitFunctions.offsetsForLegEvents
+    # ref_leg_cruising, comp_leg_cruising: True for steps that can be used (default: all)
     for i, ref_event in enumerate(ref_leg_events[:-1]):
+        if ref_leg_cruising is not None and not ref_leg_cruising[i]:
+            continue
         next_ref_event = ref_leg_events[i+1]
         next_comp_idx = np.where(comp_leg_events>ref_event)[0]
 
-        if len(next_comp_idx) > 0:
+        if len(next_comp_idx) > 0 and (comp_leg_cruising is None or comp_leg_cruising[next_comp_idx[0]]):
             next_comp_event = comp_leg_events[next_comp_idx[0]]
             ref_cycle = next_ref_event-ref_event
             comp_event_offset = next_comp_event-ref_event
@@ -515,7 +567,7 @@ def highestDensityPoint(x_data, y_data):
     xy = np.vstack([x_data, y_data])
     try:
         kernel = stats.gaussian_kde(xy)
-    except:
+    except (np.linalg.LinAlgError, ValueError):
         print(' *** Cannot calculate gaussian kernal for special leg data ***\n')
         print(' *** Setting best point as mean ***\n')
         print('x data:', x_data)
@@ -526,9 +578,11 @@ def highestDensityPoint(x_data, y_data):
         return (np.mean(x_data), np.mean(y_data))
 
     ##### Evaluate the density on a grid
-    # Create a fine grid for evaluation
-    x_grid = np.linspace(x_data.min() - 1, x_data.max() + 1, 100)
-    y_grid = np.linspace(y_data.min() - 1, y_data.max() + 1, 100)
+    # Create a fine grid for evaluation, covering the data (and a little beyond)
+    x_pad = max(0.05, 0.1 * np.ptp(x_data))
+    y_pad = max(0.05, 0.1 * np.ptp(y_data))
+    x_grid = np.linspace(x_data.min() - x_pad, x_data.max() + x_pad, 100)
+    y_grid = np.linspace(y_data.min() - y_pad, y_data.max() + y_pad, 100)
     X, Y = np.meshgrid(x_grid, y_grid)
 
     # Evaluate the KDE on the grid points
@@ -561,11 +615,11 @@ def findBestPoint(target_points, sample_points, threshold):
     # given a set of target_points
     # find the single target point (best_target) within that set that has best % of sample_points within a threshold distance
     # ... see highestDensityPoint here for finding the single point of highest density given a set of coordinates
-    match_percentage = 0
+    samples = np.asarray(sample_points, dtype=float)
+    best_target, match_percentage = target_points[0], 0.0  # (0% if no sample is close to any target)
     for target in target_points:
-        distances_to_target = np.array([math.dist(point, target) for point in sample_points])
-        within_threshold = np.where(distances_to_target<=threshold)
-        threshold_percentage = np.round(len(within_threshold[0]) / len(sample_points) * 100, 1)
+        distances_to_target = np.linalg.norm(samples - np.asarray(target, dtype=float), axis=1)
+        threshold_percentage = np.round(np.count_nonzero(distances_to_target <= threshold) / len(samples) * 100, 1)
         if threshold_percentage > match_percentage:
             best_target = target
             match_percentage = threshold_percentage
@@ -579,17 +633,25 @@ def getOffsetCoordinates(step_df, ipsi_legs, contra_legs):
     duty_factors = []
     bodylength_speeds = []
 
+    median_bodylength = np.median(step_df['average_critter_length'].values) # in pixels
+
+    left_out = []
+
     # for each leg, get ipsi offsets, contra offsets, and duty factors for each step
+    # (steps of the reference leg taken while cruising, compared with the next swings of the
+    #  other legs, only if those are in cruising steps too)
     for ref_leg in ipsi_legs.keys():
 
-        # print('hi',ref_leg, ipsi_legs[ref_leg], contra_legs[ref_leg]) # TESTING OK
-        ref_leg_swings = step_df[step_df['legID'] == ref_leg]['UpTime'].values
-        anterior_leg_swings = step_df[step_df['legID'] == ipsi_legs[ref_leg]]['UpTime'].values
-        opposite_leg_swings = step_df[step_df['legID'] == contra_legs[ref_leg]]['UpTime'].values
-        ref_leg_dutyfactors = step_df[step_df['legID'] == ref_leg]['duty'].values
-        median_bodylength = np.median(step_df['average_critter_length'].values) # in pixels
-        ref_leg_gaitcycles = step_df[step_df['legID'] == ref_leg]['gait'].values
-        ref_leg_speeds = step_df[step_df['legID'] == ref_leg]['speed_during_step'].values # in pixels / sec
+        ref_steps = step_df[step_df['legID'] == ref_leg]
+        ref_steps = ref_steps[cruising(ref_steps)]
+        ref_leg_swings = ref_steps['UpTime'].values
+        anterior_steps = step_df[step_df['legID'] == ipsi_legs[ref_leg]]
+        opposite_steps = step_df[step_df['legID'] == contra_legs[ref_leg]]
+        anterior_leg_swings, anterior_cruising = anterior_steps['UpTime'].values, cruising(anterior_steps)
+        opposite_leg_swings, opposite_cruising = opposite_steps['UpTime'].values, cruising(opposite_steps)
+        ref_leg_dutyfactors = ref_steps['duty'].values
+        ref_leg_gaitcycles = ref_steps['gait'].values
+        ref_leg_speeds = ref_steps['speed_during_step'].values # in pixels / sec
 
         reflegdata = False
 
@@ -599,7 +661,9 @@ def getOffsetCoordinates(step_df, ipsi_legs, contra_legs):
             next_ant_idx = np.where(anterior_leg_swings>ref_swing)[0]
             next_opp_idx = np.where(opposite_leg_swings>ref_swing)[0]
             
-            if len(next_ant_idx) > 0 and len(next_opp_idx) > 0:
+            # record only if the next swings of the other two legs are also in cruising steps
+            if (len(next_ant_idx) > 0 and len(next_opp_idx) > 0 and
+                    anterior_cruising[next_ant_idx[0]] and opposite_cruising[next_opp_idx[0]]):
                
                 next_ant_swing = anterior_leg_swings[next_ant_idx[0]]
                 next_opp_swing = opposite_leg_swings[next_opp_idx[0]]
@@ -627,9 +691,12 @@ def getOffsetCoordinates(step_df, ipsi_legs, contra_legs):
         
         # done with this leg ... make sure it has data
         if reflegdata == False:
-            print('    No data available for ' + ref_leg)
-            return
-    # print('finished getOffsetCoordinates') # testing
+            left_out.append(ref_leg)
+
+    if len(duty_factors) == 0:
+        raise ValueError('no cruising steps with offsets to the anterior and contralateral legs')
+    if left_out:
+        print('    (no usable cruising steps for ' + ', '.join(left_out) + ': left out)')
     return contra_swing_offset_proportions, ipsi_swing_offset_proportions, duty_factors, bodylength_speeds
 
 def verticalDensityPlot(ax, data,  tick_locations, tick_labels):
@@ -673,7 +740,7 @@ def plotOffsetHeatMap(ax, coordinated_legs, contra_swing_offset_proportions, ips
     halfstepsize = stepsize/2
 
     if contra_one_side:
-        contra_swing_offset_proportions = [1-x if x >= 0.5 + halfstepsize else x for x in contra_swing_offset_proportions]
+        contra_swing_offset_proportions = [1-x if x > 0.5 + halfstepsize else x for x in contra_swing_offset_proportions]
         maxbound = 0.51 + threshold
     else:
         maxbound = 1 + halfstepsize
@@ -754,9 +821,8 @@ def icpCoordinates(leg_number):
     return gridded_icp_coordinates
 
 def closestPoint(point,coordinates):
-    distances = [math.dist(point, c) for c in coordinates]
-    min_index = np.argmin(distances)
-    return coordinates[min_index]
+    distances = np.linalg.norm(np.asarray(coordinates, dtype=float) - np.asarray(point, dtype=float), axis=1)
+    return coordinates[int(np.argmin(distances))]
 
 #### functions for special legs
 

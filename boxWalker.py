@@ -1,250 +1,149 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
+Box walker: a schematic movie of the legs, one box per leg, laid out like the animal
+seen from above (head up: L1 R1 at the top, ... ). In each frame, a leg's box is
+gray while the leg is down (stance) and colored while it is up (swing), in the color
+of the gait style (ICP) of that frame, which is also written underneath.
 
-Make frames for an animation showing gait styles at each frame
-    from gait_styles sheet of excel file (from frameStepper)
+Needs the gait_styles sheet (from frameStepper.py, then analyzeSteps.py).
 
-to make a movie from saved frames, run:
-    python makeMovieFromImages.py '*searchterm*' fps outfile
+usage:
+    python boxWalker.py clip.mp4                  coordinated legs (e.g. tardigrade legs 1-3)
+    python boxWalker.py clip.mp4 special          special legs (e.g. tardigrade 4th legs)
+    python boxWalker.py clip.mp4 coordinated 10   ... at 10 frames per second
 
-WishList:
-    set text position based on leg coordinates
-    
+Makes <clip>_boxwalker_<legs>.mp4 (played at the clip's frame rate unless you give one).
+walkaPalooza.py puts this next to the walking animal and its step diagram.
 """
 
-import matplotlib.pyplot as plt
-import matplotlib.patches as patches
-import numpy as np
 import os
 import sys
+import cv2
+import numpy as np
 import gaitFunctions
-import pandas as pd
+import plotStyles
 
-def main(movie_file, leg_set = 'lateral'):
-    
-    ## Figure out what species we are dealing with
-    identity_info = gaitFunctions.loadIdentityInfo(movie_file)
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+BACKGROUND = (0, 0, 0)
+STANCE = (105, 105, 105)       # dim gray
+NOT_IN_SET = (45, 45, 45)      # legs that are not in the leg set being shown
 
-    if 'species' in identity_info.keys():
-        species = identity_info['species']
-        leg_group = 'up' # choose orientation here
-    else:
-        species = 'tardigrade'
-        leg_group = 'up'
-    if 'num_legs' in identity_info.keys():
-        num_legs = identity_info['num_legs']
-    else:
-        num_legs = 8
-    print('\nThis is a ' + species + ' with ' + str(num_legs) + ' legs to show')
-    print('we will show it going ' + leg_group)
-    
-    # get an array showing the orientation of the legs in the plot
-    if species == 'tardigrade':
-        leg_set = gaitFunctions.choose_lateral_rear()
-        leg_array = get_legarray(leg_group, num_legs)
-    else:
-        leg_set = species
-        leg_array = get_legarray(leg_group, num_legs + 2)
-    
-    # ==> GET PLOT PARAMETERS   
-    boxsize, stepregion, box_color, down_color, up_color = getPlotParameters()
-  
-    # get dictionary of leg_name => lower left box coordinates and size of box showing steps
-    leg_coordinates, stepbox_size = get_legcoordinates(leg_array, boxsize, stepregion) 
-    # print(leg_coordinates)
-            
-    # ==> SAMPLE plot for chosen legs
-    # legs_to_plot = np.ravel(get_legarray('all', num_legs)) 
-    # plot_sample_legs(legs_to_plot, leg_array, boxsize, stepregion, up_color, box_color)
-    
-    # ==> Load gait style data
-    filestem = movie_file.split('.')[0]
-    excel_file = filestem + '.xlsx'
-    gait_data = pd.read_excel(excel_file, sheet_name='gait_styles')
-    times = gait_data.frametimes.values
-    
-    if leg_set == 'rear':
-   
-        gait_styles = gait_data['gaits_rear'].values
-        swings = gait_data['swinging_rear'].values
-        combos, combo_colors = gaitFunctions.get_gait_combo_colors('rear')
-        legs_to_show = gaitFunctions.get_leg_combos()[0]['rear']
-        text_x, text_y = (70,140)
-        
-    elif leg_set == 'lateral':
-        
-        gait_styles = gait_data['gaits_lateral'].values
-        swings = gait_data['swinging_lateral'].values
-        combos, combo_colors = gaitFunctions.get_gait_combo_colors('lateral')
-        legs_to_show = gaitFunctions.get_leg_combos()[0]['lateral']
-        text_x, text_y = (45,40)
-        
-    else:
-        
-        gait_styles = gait_data['gaits'].values
-        swings = gait_data['swinging_leg'].values
-        combos, combo_colors = gaitFunctions.get_gait_combo_colors(num_legs)
-        legs_to_show = gaitFunctions.get_leg_list(4)
-        text_x, text_y = (15,95) # this is assuming rightward orientation
+def hexToBGR(color):
+    ''' '#d22d7b' or a matplotlib color name -> (blue, green, red) for OpenCV '''
+    import matplotlib.colors as mcolors
+    r, g, b = mcolors.to_rgb(color)
+    return (int(b * 255), int(g * 255), int(r * 255))
 
-    # ==> Save image for each frame
-    boxwalker_folder = filestem + '_boxwalker_' + leg_set
-    os.mkdir(boxwalker_folder)
-    
-    print('... saving frames for box movie in ' + boxwalker_folder + ' ...')
-    
-    fig_height, fig_width = 2*np.array(np.shape(leg_array))
-    # print('height',fig_height)
-    # print('width',fig_width)
-    
-    for i, frame_time in enumerate(times):
-        try: # if no swinging legs, then we have nan, which we cannot split
-            swinging_legs = swings[i].split('_')
-        except:
-            swinging_legs = []
-        gait_style = gait_styles[i]
-        gait_color = combo_colors[gait_style]
+def icpColors():
+    ''' {gait style: BGR color} '''
+    patterns, colors = plotStyles.swingPatternColors()
+    return {p: hexToBGR(c) for p, c in zip(patterns, colors)}
 
-        f = plt.figure(figsize = (fig_width, fig_height), 
-                           facecolor = box_color)#  , frameon=False)
-        a = f.add_axes((0, 0, 1, 1))
-        
-        # set leg colors for each leg to plot
-        for leg in legs_to_show:
-            x,y = leg_coordinates[leg]
-            if leg in swinging_legs:
-                # plot a SWING box for this leg
-                # rect_color = up_color        
-                rect_color = gait_color
+def loadGaits(movie_file, leg_set='coordinated'):
+    '''
+    From the gait_styles sheet: frame times, the legs swinging in each frame (list of sets),
+    the gait style of each frame for this leg set, the species, and the legs in the set.
+    '''
+    excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
+    gaits = gaitFunctions.loadGaitData(movie_file, excel_file)
+    if gaits is None:
+        return None
+    info = gaitFunctions.loadIdentityInfo(movie_file, excel_file) or {}
+    species = info.get('species', 'tardigrade')
+    coordinated_legs, special_legs = gaitFunctions.getLegLists(species, printreport=False)
+    legs = special_legs if leg_set == 'special' else coordinated_legs
+    if not legs:
+        sys.exit('No ' + leg_set + ' legs for a ' + species)
+    swinging = [set(str(s).split('_')) if isinstance(s, str) else set() for s in gaits['swinging_leg'].values]
+    styles = gaits[leg_set + '_icps'].fillna('no data').astype(str).values
+    return gaits['frametimes'].values.astype(float), swinging, styles, species, legs
+
+#### drawing #################################################################
+
+def legGrid(species):
+    ''' rows of [left leg, right leg], front to back '''
+    all_legs = gaitFunctions.getLegNames(gaitFunctions.getFeetFromSpecies(species))
+    return [[all_legs[i], all_legs[i + 1]] for i in range(0, len(all_legs), 2)]
+
+def boxPanel(grid, legs, swinging, style, colors, height=720):
+    '''
+    one frame of the box walker: an image (height tall). grid = rows of [left, right] legs,
+    legs = the leg set shown, swinging = legs up in this frame, style = gait style (ICP)
+    '''
+    rows = len(grid)
+    text_height = int(height * 0.22)
+    box = int((height - text_height) / rows)
+    gap = int(0.6 * box)  # down the middle, like a body
+    width = 2 * box + gap
+    panel = np.full((height, width, 3), BACKGROUND, np.uint8)
+    style_color = colors.get(style, (255, 255, 255))
+    margin = int(box * 0.06)
+    for r, pair in enumerate(grid):
+        for c, leg in enumerate(pair):
+            x, y = c * (box + gap), r * box
+            if leg not in legs:
+                color = NOT_IN_SET
+            elif leg in swinging:
+                color = style_color
             else:
-                # plot a STANCE box for this leg
-                rect_color = down_color
-            
-            rect = patches.Rectangle((x, y), stepbox_size, stepbox_size, facecolor=rect_color)
-            a.add_patch(rect)
-            
-        a.set_facecolor(box_color)
-        a.set_xlim([0,boxsize*np.shape(leg_array)[1]])
-        a.set_ylim([0,boxsize*np.shape(leg_array)[0]])
-        
-        # set bounding box
-        for side in ['bottom','top','right','left']:
-            a.spines[side].set_color('k')
-            a.spines[side].set_linewidth(3)
-            
-        # add text for gait style ... if tardigrade!
-        # if species == 'tardigrade':
-        a.text(text_x, text_y, s=gait_style.replace('_','\n'), color=gait_color, fontsize=30, fontweight='bold')
-        
-        # plt.show()
-        fname = os.path.join(boxwalker_folder, filestem + '_boxwalker_' + str(int(frame_time*1000)).zfill(6)  + '.png')
-        # print(fname)
-        plt.savefig(fname, facecolor = box_color)
-        plt.close()
+                color = STANCE
+            cv2.rectangle(panel, (x + margin, y + margin), (x + box - margin, y + box - margin), color, -1)
+            cv2.putText(panel, leg, (x + 2 * margin, y + 6 * margin), FONT, box / 260, (230, 230, 230), 1, cv2.LINE_AA)
+    # the gait style underneath, as big as fits (two words per line at most)
+    words = style.split(' ')
+    lines = [' '.join(words[:2]), ' '.join(words[2:])] if len(words) > 2 else [style]
+    if len(words) == 2:
+        lines = words
+    scale = min(box / 70, 2.2)
+    while max(cv2.getTextSize(line, FONT, scale, 3)[0][0] for line in lines) > width - 10 and scale > 0.3:
+        scale *= 0.9
+    for k, line in enumerate(lines):
+        size = cv2.getTextSize(line, FONT, scale, 3)[0]
+        y = rows * box + int(text_height * (0.4 + 0.42 * k))
+        cv2.putText(panel, line, ((width - size[0]) // 2, y), FONT, scale, style_color, 3, cv2.LINE_AA)
+    return panel
 
-def getPlotParameters():
-    # The size of each box (in pixels)
-    boxsize = 100
-    # The region of box that is devoted to showing the steps (a percentage)
-    stepregion = 0.95
-    # Colors for outline (box), for leg DOWN, and for leg UP
-    box_color = 'k' # 'slategray'
-    
-    # get standard stance and swing colors
-    # down_color, up_color = gaitFunctions.stanceSwingColors()
-    
-    # OR choose stance and swing colors
-    down_color = 'dimgray' # 'steelblue'
-    up_color = 'aliceblue' 
-    
-    return boxsize, stepregion, box_color, down_color, up_color   
+#### writing a movie #########################################################
 
-def plot_sample_legs(legs_to_plot, leg_array, boxsize, stepregion, up_color, box_color):
-    
-    print('Test plot of ', legs_to_plot)
-    
-    # set up coordinates for each leg
-    leg_coordinates, stepbox_size = get_legcoordinates(leg_array, boxsize, stepregion)
-    
-    fig_height, fig_width = 2*np.array(np.shape(leg_array))
-    
-    f,a = plt.subplots(1,1, figsize = (fig_width, fig_height) )
-    
-    for leg in legs_to_plot:
-            
-        x,y = leg_coordinates[leg]
-        print(leg,x,y)
-    
-        rect = patches.Rectangle((x, y), stepbox_size, stepbox_size, facecolor=up_color)
-        a.add_patch(rect)
-    
-    a.set_facecolor(box_color)
-    a.set_xlim([0,boxsize*np.shape(leg_array)[1]])
-    a.set_ylim([0,boxsize*np.shape(leg_array)[0]])
-    a.set_xticks([])
-    a.set_yticks([])
-    plt.show()
+def videoWriter(out_file, fps, size):
+    ''' an mp4 writer (H.264 if this OpenCV can write it, otherwise mp4v) '''
+    for codec in ['avc1', 'mp4v']:
+        writer = cv2.VideoWriter(out_file, cv2.VideoWriter_fourcc(*codec), fps, size)
+        if writer.isOpened():
+            return writer
+    sys.exit('Cannot write ' + out_file)
 
-def get_legcoordinates(leg_array, boxsize = 100, stepregion = 0.9):
-    
-    box_xs = boxsize * np.arange(0, np.shape(leg_array)[1])
-    box_ys = np.flip(boxsize * np.arange(0, np.shape(leg_array)[0]))
-    
-    box_buffer =  int ( ( boxsize - (boxsize * stepregion) ) / 2  )
-    stepbox_size = int(stepregion * boxsize)
-    
-    stepbox_xs = box_xs + box_buffer
-    stepbox_ys = box_ys + box_buffer
-    
-    # make dictionary of leg => coordinates
-    leg_coordinates = {}
-    for y in np.arange(np.shape(leg_array)[0]):
-        for x in np.arange(np.shape(leg_array)[1]):
-            leg = leg_array[y,x]
-            xcoord = stepbox_xs[x]
-            ycoord = stepbox_ys[y]
-            leg_coordinates[leg] = np.array([xcoord, ycoord])
-    return leg_coordinates, stepbox_size
-    
-def get_legarray(leg_group, num_legs):
-    
-    # define legs and different orientations
-    legs = np.array(gaitFunctions.get_leg_list(num_legs))
-    
-    up = legs.reshape(int(num_legs/2),2)
-    
-    if leg_group == 'up':
-        legarray = up
-    elif leg_group == 'left':
-        legarray = np.rot90(up)
-    elif leg_group == 'down':
-        legarray = np.rot90(up,2)
-    elif leg_group == 'right':
-        legarray = np.rot90(up,3)
-    elif leg_group == 'lateral':
-        legarray = np.ravel(up[:-1,:])
-    elif leg_group == 'left_lateral':
-        legarray = up[:-1,0]
-    elif leg_group == 'right_lateral':
-        legarray = up[:-1,1]
-    elif leg_group == 'first_pair':
-        legarray = up[0,:]
-    elif leg_group == 'second_pair':
-        legarray = up[1,:]
-    elif leg_group == 'third_pair':
-        legarray = up[2,:]
-    elif leg_group == 'fourth_pair':
-        legarray = up[3,:]
-    else:
-        legarray = up
-    return legarray
-    
-if __name__== "__main__":
+def trackedRange(styles):
+    ''' first and last frame with gait data '''
+    have = np.where(styles != 'no data')[0]
+    return (int(have[0]), int(have[-1])) if len(have) else (None, None)
 
-    if len(sys.argv) > 1:
-        movie_file = sys.argv[1]
-    else:
-        movie_file = gaitFunctions.selectFile(['mp4','mov'])
+def main(movie_file, leg_set='coordinated', fps=None):
+    loaded = loadGaits(movie_file, leg_set)
+    if loaded is None:
+        print('No gait_styles for ' + movie_file + ': run frameStepper.py, then analyzeSteps.py')
+        return None
+    times, swinging, styles, species, legs = loaded
+    first, last = trackedRange(styles)
+    if first is None:
+        print('No gait data for ' + movie_file)
+        return None
+    fps = fps or 1 / np.median(np.diff(times))
+    grid, colors = legGrid(species), icpColors()
+    out_file = os.path.splitext(movie_file)[0] + '_boxwalker_' + leg_set + '.mp4'
+    writer = None
+    for i in range(first, last + 1):
+        panel = boxPanel(grid, legs, swinging[i], styles[i], colors)
+        if writer is None:
+            writer = videoWriter(out_file, fps, (panel.shape[1], panel.shape[0]))
+        writer.write(panel)
+    writer.release()
+    print('Saved ' + out_file + ' (' + str(last - first + 1) + ' frames, ' + str(round(fps, 1)) + ' fps)')
+    return out_file
 
-    main(movie_file)
+if __name__ == "__main__":
+    movie = sys.argv[1] if len(sys.argv) > 1 else gaitFunctions.selectFile(['mp4', 'mov'])
+    legset = sys.argv[2] if len(sys.argv) > 2 else 'coordinated'
+    rate = float(sys.argv[3]) if len(sys.argv) > 3 else None
+    main(movie, legset, rate)

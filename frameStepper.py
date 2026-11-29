@@ -1,562 +1,636 @@
-#!/usr/bin/python
-import cv2
-import sys
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Record when each leg goes down (stance starts) and up (swing starts).
+
+usage:
+    python frameStepper.py                  choose a clip
+    python frameStepper.py clip.mp4
+
+Frames are read straight from the movie (no folder of saved frames) and kept in
+memory, so moving back and forth is quick, and holding a key down scrolls.
+The animal is shown rotated head-up and zoomed in, using the tracking data
+(autoTracker / analyzeTrack); v switches to the whole frame.
+
+Track one leg at a time:
+  - step through the frames, press d when the foot goes down and u when it comes up
+  - j jumps ahead to just before the next expected event, predicted from the
+    stance and swing durations marked so far (this leg, or other legs at first)
+  - 1-8 or Tab switch to another leg (Tab = next leg not done). Data are saved
+    whenever you switch legs, and when you quit.
+
+keys in the window:
+    n  .  right arrow    next frame (hold down to scroll)
+    p  ,  left arrow     previous frame
+    f / up arrow         forward 5 frames      down arrow   back 5 frames
+    b / e                beginning / end
+    space                play / pause          [  ]   slower / faster
+    d / u                foot down / foot up at this frame
+    x                    delete the mark at this frame (or the last one added)
+    j                    jump to just before the next expected event
+    1-8 / Tab            choose a leg: L4 L3 L2 L1 R1 R2 R3 R4 (Tab = next leg not done)
+    v                    rotated view / whole frame      z   zoom
+    click on the step diagram to go to that time
+    s  save now        h  help        q / Esc   save and quit
+
+Saved in the clip's excel file, sheet steptracking_<bout start>-<bout end>:
+one row per leg and state (e.g. L1_down, L1_up), times in seconds.
+"""
+
 import os
-import glob
-import gaitFunctions
-import pandas as pd
+import sys
+import cv2
 import numpy as np
-# from time import sleep
+import pandas as pd
+import gaitFunctions
+from windowTools import screenSize, uiScale, fitWidth, wrapText
 
-# aside: want to make a movie from a bunch of frames?
-# brew install ffmpeg
-# ffmpeg below works Oct 2022
-# ffmpeg -f image2 -r 30 -pattern_type glob -i '*_frames_*.png' -pix_fmt yuv420p -crf 20 demo_movie.mp4
-# -r is framerate of movie
+# colors (blue, green, red)
+DARK = (40, 40, 40)
+BLUE = (200, 90, 0)
+RED = (0, 0, 220)
+GREEN = (40, 150, 40)
+ORANGE = (0, 140, 255)
+SWING = (70, 70, 70)
+FONT = cv2.FONT_HERSHEY_SIMPLEX
 
-'''
-WISH LIST
+ARROWS = {  # arrow key codes differ between Mac, Linux and Windows
+    'left': [63234, 65361, 2424832], 'right': [63235, 65363, 2555904],
+    'up': [63232, 65362, 2490368], 'down': [63233, 65364, 2621440]}
+SPEEDS = [0.1, 0.25, 0.5, 1]
+ZOOMS = [1.2, 0.9, 1.6, 2.4]   # height of the rotated view, in body lengths (z cycles through them)
 
-'''
+HELP = ['MARKING STEPS (one leg at a time)',
+        '  d   foot DOWN here (stance starts)     u   foot UP here (swing starts)',
+        '  x   delete the mark at this frame (or the last one added)',
+        '  j   jump to just before the next expected down / up',
+        '  1-8 or Tab   choose a leg (Tab = next leg not done yet)',
+        'MOVING AROUND',
+        '  n  .  right   next frame (hold to scroll)     p  ,  left   previous frame',
+        '  f  up   forward 5 frames     down   back 5 frames     b / e   beginning / end',
+        '  space   play / pause     [  ]   slower / faster',
+        '  click on the step diagram to go there',
+        'VIEW',
+        '  v   rotated (head up) / whole frame      z   zoom (1.2, 0.9, 1.6, 2.4 body lengths)',
+        '  s   save now     q / Esc   save and quit     h   hide this help',
+        'A leg that never moves: d on the first frame, u on the last.']
 
-def main(movie_file, resize):
+#### loading and saving ######################################################
 
-    ''' ******************* 
-    determine the timing of cruise bouts for this movie
-    ******************* '''
+def stepTime(t):
+    ''' times are saved as whole milliseconds (as from the old frame file names) '''
+    return int(round(t, 4) * 1000) / 1000
 
-    # find the excel file, and load the path_stats page
-    path_stats = gaitFunctions.loadPathStats(movie_file)
-    
-    # if no path_stats, prompt to run analyzeTrack, and exit
-    if len(path_stats) == 0:
-        print('No path found for this movie, run autoTracker.py and analyzeTrack.py')
-        return
-        
-    # print informmation about cruising bouts for this movie
-    print('...this clip has ' + str(path_stats['# cruise bouts']) + ' bouts of cruising:')
-    
-    cruise_bouts = path_stats['cruise bout timing'].split(';')
-    for bout in cruise_bouts:
-            print('   ' + bout)
-    
-    ''' ******************* 
-    Find the frames folder for this movie
-      or make this folder if it does not exist yet
-    ******************* '''
-
-    have_frame_folders = False
-    save_bouts = False
-    # resize = 100
-
-    ### look for rotated frames folder(s) for this movie
-    base_name = movie_file.split('.')[0]
-    looking = '\n... Looking for rotated frames for ' + movie_file
-    frame_folder_names = base_name + '*_rotacrop'
-    frame_folder_list = glob.glob(frame_folder_names)
-    if len(frame_folder_list) > 0:
-        print(looking + ' ... found rotated frames!')
-        have_frame_folders = True
-        frame_folder = frame_folder_list[0]
-    else:
-        print(looking + ' ... none found!')
-    
-    # if no rotated frames folders, look for regular frames folder(s)
-    if have_frame_folders == False:
-        looking = '... Looking for unprocessed frames for ' + movie_file
-        frame_folder_names = base_name + '*_frames'
-        frame_folder_list = glob.glob(frame_folder_names)
-        if len(frame_folder_list) > 0:
-            print(looking + ' ... found unprocessed frames!')
-            have_frame_folders = True
-            frame_folder = frame_folder_list[0]
-        else:
-            print(looking + ' ... none found!')
-    
-    # if no frames folder(s) ... need to save some frames
-    if have_frame_folders == False:
-        
-        print('\nWe need to save some frames to track from ' + movie_file)
-            
-        # ask if want to save frames for whole movie, or for the individual bouts
-        bout_decision = input('\nMake frames from (w)hole movie, or from the (c)ruising bouts only? ').rstrip().lower()
-        frames_decision = input('\nShould we make (r)otated and cropped frames, or leave frame (u)nprocessed? ').rstrip().lower()
-        
-        if bout_decision == 'c':
-            bout_text = 'cruising bouts'
-            save_bouts = True
-        else:
-            bout_text = 'the whole movie'
-            save_bouts = False
-            
-        if frames_decision == 'r':
-            frames_text = 'rotated and cropped'
-            rotated_frames = True
-            import rotaZoomer
-            
-            select_resize = input('Enter % to resize each frame (default=100): ')
-            if len(select_resize) > 0:
-                resize = int(select_resize)
-            
-        else:
-            frames_text = ''
-            rotated_frames = False
-        
-        print('... OK, making a folder of ' + frames_text + ' frames for ' + bout_text)
-        
-        ''' *******************
-        NOW we are ready to save some frames!
-        ******************* '''
-        if save_bouts: # save multiple bouts
-            
-            # make list of boutstarts and boutends for rotaZoomer
-            boutstarts = []
-            boutends = []
-            
-            for bout in cruise_bouts:
-                boutstart = float(bout.split('-')[0].replace(' ',''))
-                boutend = float(bout.split('-')[1].replace(' ',''))
-                time_string = str(int(boutstart)) + '-' + str(int(boutend))
-                boutstarts.append(boutstart)
-                boutends.append(boutend)
-                
-            if rotated_frames:
-                # movie_clip_file = base_name + '_' + time_string
-                frame_folder = base_name + '_rotacrop'
-                print('\nRotating and cropping ' + base_name + ' for ' + time_string)
-                rotaZoomer.main(frame_folder, movie_file, resize, 'up', True, boutstarts, boutends)
-                print('Saving rotated and cropped frames to ' + frame_folder)
-                
-            else:  
-                frame_folder = base_name + '_frames'
-                gaitFunctions.saveFrames(frame_folder, movie_file, boutstarts, boutends, True)
-                print('Saving unprocessed frames to ' + frame_folder)
-                
-        else: # saving whole movie
-        
-            if rotated_frames:
-                frame_folder = base_name + '_rotacrop'
-                print('Saving rotated and cropped frames to ' + frame_folder)
-                rotaZoomer.main(frame_folder, movie_file, resize, 'up', True)
-            else:
-                frame_folder = base_name + '_frames'
-                print('Saving frames to ' + frame_folder)
-                gaitFunctions.saveFrames(frame_folder, movie_file)
-    
-    ''' *******************
-    Now we have the folder of frames we want to track, 
-      now get the step data dictionary and dataframe from the excel file
-      if more than one cruising bout, then each bout will need (or already have) 
-      a steptracking sheet in the excel file: steptracking_time-range
-    ******************* '''
-
-    frame_times = gaitFunctions.getFrameTimes(movie_file)
-
-    # if we are tracking bouts, select which bout to track
-    if len(cruise_bouts) > 1:
-        
-        # select the bout to track
-        print('Select a bout to track ... ')
-        bout_selection = gaitFunctions.selectOneFromList(cruise_bouts)
-        
-        # get frame times for stop and end of this bout
-        boutstart, boutend = [float(x) for x in bout_selection.split('-')]
-        
-    elif len(cruise_bouts) == 1:
-        boutstart, boutend = [float(x) for x in cruise_bouts[0].split('-')]
-        
-    # if we are not tracking bouts, we are tracking whole movie!
-    else:
-        # get time boundaries of movie
-        boutstart = frame_times[0]
-        boutend = frame_times[-1]
-    
-    time_string = str(int(boutstart)) + '-' + str(int(boutend))
-    steptracking_sheet = 'steptracking_' + time_string
-    # print(time_string)
-    # print(steptracking_sheet)
-    # exit()
-    
-    # get foot data from the steptracking sheet
-    foot_data, foot_data_df, excel_filename = getFootData(movie_file, steptracking_sheet)
-    
-    # get number of feet
-    num_feet = gaitFunctions.getNumFeet(movie_file, excel_filename)
-
-    ### ready to start tracking
-    tracking = True
-    all_feet = getAllFeet(num_feet)
-    
-    while tracking:
-
-        # select a foot to analyze
-        feet_to_do = getFeetToDo(foot_data, num_feet)
-        if len(feet_to_do) > 0:
-            print('\nStill need to track steps for: ' + ', '.join(feet_to_do))
-            foot = select_a_foot(feet_to_do)
-            if foot == 'none':
-                finished_message()
-                break
-        else:
-            print(' ... Finished tracking all legs for this clip!\n')
-            finished = input('All finished tracking for now? (y) or (n) : ').rstrip()
-            if finished == 'y':
-                finished_message()
-                break
-            else:
-                print('\nChoose a foot to redo: \n')
-                foot = select_a_foot(all_feet)
-                if foot == 'none':
-                    finished_message()
-                    break
-                else:
-                    print_foot_data(foot_data, foot)
-                    print('Redoing step tracking for ' + foot + '\n')
-                
-        # step through frames and label up and down times for this foot
-        # can enter a number for resize to scale video
-        print('... record data for ' + foot + '\n')
-        data = stepThroughFrames(frame_folder, foot, boutstart, boutend, resize) 
-    
-        # if no steps, data will be empty. 
-        # for data, we expect a list of two lists: down_times, up_times
-        if len(data[0]) == 0 and len(data[1]) == 0:
-            data[0] = [0]
-            lastframe = frame_times[-1]
-            data[1] = [lastframe]# length of clip
-    
-        # print out foot down and foot up data for this foot
-        foot_step_times = showFootDownUp(foot, data)
-        print(foot_step_times)
-    
-        # add foot data to the foot dictionary
-        # data[0] is down times, data[1] is up times
-        foot_data[foot+'_down'] = data[0]
-        foot_data[foot+'_up'] = data[1]
-
-        # all done with this foot, save data!
-        saveData(excel_filename, steptracking_sheet, foot_data, num_feet)
-
-    # all done tracking this foot. Check if we have data for all feet.
-    feet_to_do = getFeetToDo(foot_data, num_feet)
-    if len(feet_to_do) == 0:
-        
-        # print out data for all feet
-        for foot in all_feet:
-            print_foot_data(foot_data, foot)
-        
-        ### ask if we should run analyzeSteps
-        # selection = input('\n ... all feet are tracked, (r)un analyzeSteps.py? ')
-        # if selection == 'y' or selection == 'r':
-        #     import analyzeSteps
-        #     analyzeSteps.main(movie_file)
-        # else:
-        #     print('OK - done for now.')
-           
-    else:
-        
-        # print out data so far
-        feet_done = getFeetDone(foot_data, num_feet)
-        for foot in feet_done:
-            print_foot_data(foot_data, foot)
-
-def finished_message():
-    print(' ... OK! finished for now\n')
-
-def print_foot_data(foot_data, foot):
-    down_key = foot + '_down'
-    up_key = foot + '_up'
-    print('Tracking data for ' + foot + ':\n')
-    print('   down times: ' + ' '.join([str(x) for x in foot_data[down_key]]))
-    print('   up times:   ' + ' '.join([str(x) for x in foot_data[up_key]]))
-    print('\n')
-
-def select_a_foot(foot_list):
-
-    i = 0
-    print('  ' + str(i) + ': None - finished (for now)!')
-    i += 1
-    for foot in foot_list:
-        print('  ' + str(i) + ': ' + foot)
-        i += 1
-    entry = input('\nWhich foot would you like to track? ')
-    
+def loadSheet(excel_file, sheet):
     try:
-        choice = int(entry)
-    except:
-        choice = int(i)
+        return pd.read_excel(excel_file, sheet_name=sheet, index_col=None)
+    except Exception:
+        return None
 
-    if choice > len(foot_list) or choice == 0:
-        selection = 'none'
-    else:
-        selection = foot_list[choice-1]
-    
-    return selection
-        
-def getFootData(movie_file, steptracking_sheet):
-    
-    ## make a dictionary to keep leg-up and leg-down times for each leg
-    # keys = leg_state (like 'L1_up')
-    # values = list of times (in seconds)
-    foot_data = {}
-    
-    # load excel file for this clip, and get the step data if already present
-    excel_file_exists, excel_filename = gaitFunctions.checkForExcel(movie_file)
-    
-    if excel_file_exists:
-        
-        # check if there is any step data already; load if so
-        try:
-            foot_data_df = pd.read_excel(excel_filename, sheet_name=steptracking_sheet, index_col=None)
-        
-        # if no step data, make an empty data frame to store the step data
-        except:
-            foot_data_df = pd.DataFrame(foot_data)        
-    
-    # if no excel file yet, make the excel file, and
-    # make an empty data frame to store the step data
-    else:
-        import initializeClip
-        initializeClip.main(movie_file)
-        foot_data_df = pd.DataFrame(foot_data)  
-    
-    # if there is already step data, convert from dataframe to the foot_data dictionary
-    if 'times' in foot_data_df.columns:
-        
-        # load foot_data dictionary
-        foot_data = dict(zip(foot_data_df['leg_state'].values,foot_data_df['times'].values))
-        
-        # convert foot_data from string to list, to match data collection below
-        for leg_state in foot_data.keys():
-            if type(foot_data[leg_state]) is list:
-                foot_data[leg_state] = foot_data[leg_state].split(' ')
-            else:
-                foot_data[leg_state] = [ foot_data[leg_state] ]
-    
-    return foot_data, foot_data_df, excel_filename
-
-def saveData(excel_filename, steptracking_sheet, foot_data, num_feet, printme = False):
-          
-    # print out foot dictionary    
-    good_keys = []
-    good_vals = []
-    
-    all_feet = getAllFeet(num_feet)
-    print('Saving step data in the steptracking tab of ' + excel_filename)
-    
-    for foot in all_feet:
-        k1 = foot + '_down'
-        k2 = foot + '_up'
-        if k1 in foot_data.keys():
-            
-            v1 = ' '.join([str(x) for x in foot_data[k1]])
-            v2 = ' '.join([str(x) for x in foot_data[k2]])
-            
-            if printme: 
-                print('\n')                  
-                print(foot + ' down: ' + v1)
-                print(foot + ' up:   ' + v2)
-            good_keys.extend([k1,k2])
-            good_vals.extend([v1,v2])
-             
-    # save foot dictionary to excel
-    d = {'leg_state':good_keys,'times':good_vals}
-    df = pd.DataFrame(d)
-    
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
-        df.to_excel(writer, index=False, sheet_name=steptracking_sheet)
-
-    return
-
-def getFeetDone(foot_data, num_feet):
-    allFeet = getAllFeet(num_feet)
-    foot_keys = foot_data.keys()
-    foot = [x.split('_')[0] for x in foot_keys]
-    feet_done = list(set(foot))
-    feet_done = [x for x in allFeet if x in feet_done] # standardize the order
-    return feet_done
-
-def getFeetToDo(foot_data, num_feet):
-    feet_done = getFeetDone(foot_data, num_feet)
-    allFeet = getAllFeet(num_feet)
-    still_need = list(set(allFeet) - set(feet_done))
-    # make sure they are in the right order
-    feet_to_do = [x for x in allFeet if x in still_need ]
-    return feet_to_do
-
-def getAllFeet(num_feet):
-    feet = gaitFunctions.getLegNames(num_feet)
+def loadFootData(excel_file, sheet):
+    ''' {leg: [(time, 'd' or 'u'), ...]} from a steptracking sheet '''
+    feet = {}
+    df = loadSheet(excel_file, sheet)
+    if df is None or 'leg_state' not in df.columns:
+        return feet
+    for leg_state, times in zip(df['leg_state'].values, df['times'].values):
+        leg, state = str(leg_state).split('_')
+        kind = 'd' if state == 'down' else 'u'
+        values = [float(x) for x in str(times).split()] if pd.notna(times) else []
+        feet.setdefault(leg, [])
+        feet[leg].extend((t, kind) for t in values)
+    for leg in feet:
+        feet[leg].sort()
     return feet
 
-def selectFeet(num_feet):
-    selection = input('Enter feet to analyze (separated by spaces) or select (a)ll: ')
-    if selection in ['a','all','A']:
-        feet_to_do = getAllFeet(num_feet)
+def saveFootData(excel_file, sheet, feet, legs):
+    keys, values = [], []
+    for leg in legs:
+        marks = feet.get(leg, [])
+        if not marks:
+            continue
+        downs = [t for t, k in marks if k == 'd']
+        ups = [t for t, k in marks if k == 'u']
+        keys.extend([leg + '_down', leg + '_up'])
+        values.extend([' '.join(str(t) for t in downs), ' '.join(str(t) for t in ups)])
+    df = pd.DataFrame({'leg_state': keys, 'times': values})
+    with pd.ExcelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+        df.to_excel(writer, index=False, sheet_name=sheet)
+
+def chooseBout(path_stats, frame_times):
+    ''' the cruise bout to track (asks if more than one), or the whole clip '''
+    whole = str(frame_times[0]) + '-' + str(frame_times[-1])
+    bouts = []
+    if path_stats.get('# cruise bouts', 0) and isinstance(path_stats.get('cruise bout timing'), str):
+        bouts = [b.strip() for b in path_stats['cruise bout timing'].split(';') if '-' in b]
+    if len(bouts) == 0:
+        print('No cruise bouts in this clip: tracking the whole clip')
+        return frame_times[0], frame_times[-1]
+    if len(bouts) == 1:
+        print('Tracking the cruise bout ' + bouts[0])
+        choice = bouts[0]
     else:
-        feet_to_do = selection.split(' ')
-    return feet_to_do
+        print('This clip has ' + str(len(bouts)) + ' cruise bouts. Which one?')
+        choice = gaitFunctions.selectOneFromList(bouts + ['whole clip ' + whole])
+        if choice.startswith('whole'):
+            choice = whole
+    start, end = [float(x) for x in choice.split('-')]
+    return start, end
 
-def showFootDownUp(footname, footdata):
-    thing = '\n'
-    thing += 'Data for ' + footname + '\n'
-    thing += 'Foot Down: ' + ' '.join([str(x) for x in footdata[0]]) + '\n'
-    thing += 'Foot Up: ' + ' '.join([str(x) for x in footdata[1]]) + '\n'
-    return thing
+def smooth(values, window):
+    ''' moving average, filling in missing values '''
+    v = np.array(values, dtype=float)
+    ok = np.isfinite(v)
+    if ok.sum() == 0:
+        return np.zeros(len(v))
+    idx = np.arange(len(v))
+    v = np.interp(idx, idx[ok], v[ok])
+    window = max(1, int(window) | 1)
+    padded = np.pad(v, window // 2, mode='edge')
+    return np.convolve(padded, np.ones(window) / window, mode='valid')
 
-def filenameToTime(filename):
-    t = filename.split('.')[0].split('_')[-1].lstrip('0')
-    if len(t) > 0:
-        return t
-    else:
-        return 0
+def smoothAngles(angles, window):
+    ''' smooth angles (degrees), handling missing values and wrapping around 360 '''
+    a = np.array(angles, dtype=float)
+    ok = np.isfinite(a)
+    if ok.sum() == 0:
+        return np.zeros(len(a))
+    unwrapped = np.full(len(a), np.nan)
+    unwrapped[ok] = np.rad2deg(np.unwrap(np.deg2rad(a[ok])))
+    return smooth(unwrapped, window)
 
-def stepThroughFrames(folder_name, footname, frame_start, frame_end, resize=100):
+def viewGeometry(pathtracking, path_stats, first, last):
+    '''
+    For frames first..last: where the animal is (smoothed x, y), which way it faces
+    (smoothed body bearing, 0 = up), and its body length in pixels; used to show it
+    rotated head-up. centers and angles are None if there is no tracking data.
+    '''
+    all_times = pathtracking['times'].values.astype(float)
+    fps = 1 / np.median(np.diff(all_times))
+    body_length = float(path_stats.get('body length (pixels)', 0) or 0)
+    if not body_length > 0 and 'lengths' in pathtracking.columns:
+        body_length = float(np.nanmedian(pathtracking['lengths'].values))
+    x_column = 'smoothed_x' if 'smoothed_x' in pathtracking.columns else 'xcoords'
+    y_column = 'smoothed_y' if 'smoothed_y' in pathtracking.columns else 'ycoords'
+    if x_column not in pathtracking.columns or y_column not in pathtracking.columns or not body_length > 0:
+        return None, None, body_length
+    bearing = None
+    for column in ['body_bearing', 'filtered_bearings', 'bearings']:
+        if column in pathtracking.columns and np.isfinite(pathtracking[column].values.astype(float)).any():
+            bearing = pathtracking[column].values.astype(float)
+            break
+    window = int(round(0.4 * fps))
+    cx = smooth(pathtracking[x_column].values, window)[first:last + 1]
+    cy = smooth(pathtracking[y_column].values, window)[first:last + 1]
+    angles = (smoothAngles(bearing, int(round(0.6 * fps)))[first:last + 1]
+              if bearing is not None else np.zeros(last - first + 1))
+    return np.column_stack([cx, cy]), angles, body_length
 
-    # Search in this folder for .png files
-    search_term = os.path.join(folder_name, '*.png')
-    frames = sorted(glob.glob(search_term))
-    
-    # Filter frames based on start and end times desired
-    frame_start_msec = int(frame_start * 1000)
-    frame_end_msec = int(frame_end * 1000)
-    frame_image_times = np.array([int(filenameToTime(x)) for x in frames])
-    start_index = np.where(frame_image_times>=frame_start_msec)[0][0]
-    end_index = np.where(frame_image_times>=frame_end_msec)[0][0]
-    frames = frames[start_index:end_index]
+def rotatedView(frame, center, angle, body_lengths_tall, body_length, width, height):
+    ''' the animal centred, head up, with body_lengths_tall body lengths from top to bottom '''
+    box = max(150, body_lengths_tall * body_length)
+    cx, cy = center
+    matrix = cv2.getRotationMatrix2D((float(cx), float(cy)), float(angle), height / box)
+    matrix[0, 2] += width / 2 - cx
+    matrix[1, 2] += height / 2 - cy
+    return cv2.warpAffine(frame, matrix, (int(width), int(height)), flags=cv2.INTER_LINEAR,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
 
-    # initialize parameters and empty containers
-    i = 0
-    footDown = []
-    footUp = []
-    current_state = ''
-    end_message = 'End of clip - press (q) or (esc) ... or go to the (b)eginning!'
+#### frames from the movie, kept in memory ###################################
 
-    # Print Instructions
-    print('\nINSTRUCTIONS:')
-    print('  Select [click into] the image window and step through frames')
-    print('  ... (n)ext frame, (p)revious frame, (b)eginning, (e)nd, (f)orward 5 frames, (q)uit')
-    print('  ... (d)own step, (u)p step, (x) = clear most recent step entry')
-    
-    # Open up the frames in order
-    numFrames = len(frames)
+class Frames:
+    ''' the frames of the bout, read once from the movie and kept (as jpg) in memory '''
 
-    while True:
-  
-        if i >= numFrames:
-            i = numFrames-1
-            print('All done tracking ' + footname + '!')
-            cv2.waitKey(1)
-            cv2.destroyAllWindows()       
-            print(end_message)
+    def __init__(self, movie_file, first, last):
+        self.jpgs = []
+        vid = cv2.VideoCapture(movie_file)
+        vid.set(cv2.CAP_PROP_POS_FRAMES, first)
+        total = last - first + 1
+        print('Reading ' + str(total) + ' frames from ' + movie_file + ' ...', end='', flush=True)
+        for i in range(total):
+            ok, frame = vid.read()
+            if not ok:
+                break
+            self.jpgs.append(cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 93])[1])
+            if (i + 1) % 100 == 0:
+                print(' ' + str(i + 1), end='', flush=True)
+        vid.release()
+        print(' done')
+        self.cached = (None, None)
+
+    def __len__(self):
+        return len(self.jpgs)
+
+    def get(self, k):
+        if self.cached[0] != k:
+            self.cached = (k, cv2.imdecode(self.jpgs[k], cv2.IMREAD_COLOR))
+        return self.cached[1]
+
+#### the stepping window #####################################################
+
+class FrameStepper:
+
+    HINT = 'd = down   u = up   x = delete   j = jump to next   n / p = frame   Tab = next leg   h = all keys   q = save and quit'
+    ROW = 26          # height of each leg's row in the step diagram
+    LEFT = 70         # room for the leg names
+
+    def __init__(self, movie_file, excel_file, sheet, legs, times, frames, centers, angles, body_length):
+        self.excel_file = excel_file
+        self.sheet = sheet
+        self.legs = legs
+        # outside to inside to outside (L4 L3 L2 L1 R1 R2 R3 R4), so keys 1-8 match the legs left to right
+        number = lambda leg: int(leg[1:])
+        self.order = (sorted([leg for leg in legs if leg.startswith('L')], key=number, reverse=True) +
+                      sorted([leg for leg in legs if leg.startswith('R')], key=number))
+        self.times = times                 # time of each frame in the bout
+        self.frames = frames
+        self.centers = centers             # smoothed animal position, for each frame
+        self.angles = angles               # smoothed body bearing (0 = up), for each frame
+        self.body_length = body_length     # pixels
+        self.fps = 1 / np.median(np.diff(times)) if len(times) > 1 else 30
+        self.feet = loadFootData(excel_file, sheet)
+        self.leg = self.nextLegToDo() or self.order[0]
+        self.position = 0
+        self.playing = False
+        self.speed_index = 1
+        self.rotated = centers is not None
+        self.zoom_index = 0
+        self.show_help = False
+        self.message = ''
+        self.unsaved = False
+        self.added = []                    # marks in the order they were added (for x)
+        self.window = 'frameStepper: ' + os.path.basename(movie_file)
+        # fill the screen: banner on top, picture, step diagram below
+        screen_width, screen_height = screenSize()
+        self.ui = uiScale()  # pixels per point: the picture is drawn at full screen resolution
+        self.width = max(800, screen_width - 30)
+        self.hint_lines = wrapText(self.HINT, self.width - 28, 0.8, 2)
+        self.banner_height = 56 + 34 * len(self.hint_lines) + 34 * 2 + 10
+        diagram_height = self.ROW * len(self.order) + 50
+        self.picture_height = max(360, screen_height - 110 - self.banner_height - diagram_height)
+
+    # ---- marks
+    def marks(self, leg=None):
+        return self.feet.setdefault(leg or self.leg, [])
+
+    def frameOf(self, t):
+        return int(np.argmin(np.abs(self.times - t)))
+
+    def nextLegToDo(self):
+        for leg in self.order:
+            if not self.feet.get(leg):
+                return leg
+        return None
+
+    def stateAt(self, k):
+        ''' the leg's last mark at or before frame k: (time, kind), or None '''
+        before = [m for m in self.marks() if self.frameOf(m[0]) <= k]
+        return before[-1] if before else None
+
+    def mark(self, kind):
+        t = stepTime(self.times[self.position])
+        marks = self.marks()
+        if any(self.frameOf(m[0]) == self.position for m in marks):
+            self.message = 'there is already a mark on this frame (x deletes it)'
+            return
+        before = [m for m in marks if m[0] < t]
+        after = [m for m in marks if m[0] > t]
+        word = 'down' if kind == 'd' else 'up'
+        if before and before[-1][1] == kind:
+            self.message = '{} is already {} since {:.3f} s (x there deletes it)'.format(self.leg, word, before[-1][0])
+            return
+        if after and after[0][1] == kind:
+            self.message = '{} goes {} later, at {:.3f} s (x there deletes it)'.format(self.leg, word, after[0][0])
+            return
+        marks.append((t, kind))
+        marks.sort()
+        self.added.append((self.leg, t, kind))
+        self.unsaved = True
+        self.message = '{} {} at {:.3f} s'.format(self.leg, word, t)
+        nxt = self.predictNext()
+        if nxt is not None:
+            self.message += '      j = jump to the next {} (expected about {:.2f} s)'.format(
+                'up' if nxt[1] == 'u' else 'down', self.times[nxt[0]])
+
+    def deleteMark(self):
+        marks = self.marks()
+        here = [m for m in marks if self.frameOf(m[0]) == self.position]
+        if here:
+            target = here[0]
         else:
-            frame_name = footname + ' (' + current_state + '): frame ' + str(i + 1) + ' of ' + str(numFrames) + ' ...(esc or q) when finished'
+            mine = [(t, k) for leg, t, k in self.added if leg == self.leg and (t, k) in marks]
+            if not mine:
+                self.message = 'no mark on this frame'
+                return
+            target = mine[-1]
+        marks.remove(target)
+        self.unsaved = True
+        self.message = 'deleted {} {} at {:.3f} s'.format(self.leg, 'down' if target[1] == 'd' else 'up', target[0])
+        self.goTo(self.frameOf(target[0]))
 
-        im = cv2.imread(frames[i])
-        t = float(filenameToTime(frames[i])) / 1000 # convert to seconds
+    # ---- predicting the next event
+    def durations(self, marks):
+        ''' stance (down to up) and swing (up to down) durations '''
+        stance, swing = [], []
+        for (t1, k1), (t2, k2) in zip(marks[:-1], marks[1:]):
+            if k1 == 'd' and k2 == 'u':
+                stance.append(t2 - t1)
+            elif k1 == 'u' and k2 == 'd':
+                swing.append(t2 - t1)
+        return stance, swing
 
-        # resize if image too big for screen?
-        if resize != 100:
+    def predictNext(self):
+        ''' (frame, kind) where this leg's next event should be, or None '''
+        last = self.stateAt(self.position)
+        if last is None:
+            return None
+        kind = 'u' if last[1] == 'd' else 'd'
+        stance, swing = self.durations(self.marks())
+        guesses = stance if kind == 'u' else swing
+        if len(guesses) == 0:  # use the other legs until this leg has its own
+            for leg in self.legs:
+                if leg != self.leg:
+                    s, w = self.durations(self.feet.get(leg, []))
+                    guesses += s if kind == 'u' else w
+        if len(guesses) == 0:
+            return None
+        predicted = last[0] + np.median(guesses)
+        if predicted > self.times[-1]:
+            return None
+        return max(self.frameOf(predicted), self.frameOf(last[0]) + 1), kind
 
-            scale_percent = resize  # percent of original size
-            width = int(im.shape[1] * scale_percent / 100)
-            height = int(im.shape[0] * scale_percent / 100)
-            dim = (width, height)
-            im = cv2.resize(im, dim, interpolation=cv2.INTER_AREA)
-
-        cv2.namedWindow(frame_name)
-        cv2.moveWindow(frame_name, 10, 10)  # Move it to top left
-        cv2.imshow(frame_name, im)
-
-        key = cv2.waitKey(0)
-
-        if key == ord('n'):  # next image
-            i += 1
-            cv2.destroyAllWindows()
-        elif key == ord('p'):  # previous image
-            i -= 1
-            cv2.destroyAllWindows()
-        elif key == ord('f'): # go forward 5 frames
-            i += 5
-            cv2.destroyAllWindows()
-
-        elif key == ord('b'):  # go to beginning
-            i = 0
-            cv2.destroyAllWindows()
-            print('Going to beginning!')
-            
-        elif key == ord('e'):  # go to end
-            i = numFrames-1
-            cv2.destroyAllWindows()
-            print('Going to end!')
-
-        ## focus on one leg of interest and get timing of foot down and foot up
-        elif key == ord('d'):  # foot down!
-            # t = filenameToTime(frames[i])
-            print('you pressed d = foot down!')
-
-            if current_state == 'down':
-                print('Current leg state is down ... skipping this time (' + str(t) + ')')
+    def jump(self):
+        nxt = self.predictNext()
+        if nxt is None:
+            if self.stateAt(self.position) is None:
+                self.message = 'mark a down or an up first; then j jumps ahead to the next one'
             else:
-                current_state = 'down'
-                # get this time and add it to the list for this leg
-                footDown.append(t)
-                # print current list of times for foot down
-                print(footname + ' down: ' + ' '.join([str(x) for x in footDown]))
+                self.message = 'cannot predict the next one yet (mark a few steps first), or it is past the end'
+            return
+        frame, kind = nxt
+        start = self.frameOf(self.stateAt(self.position)[0])
+        lead = max(2, int(round(0.2 * (frame - start))))  # land a little early
+        self.goTo(max(start + 1, frame - lead))
+        self.message = 'next {} expected about {:.2f} s (dashed line): step forward with n'.format(
+            'up' if kind == 'u' else 'down', self.times[frame])
 
-        elif key == ord('u'):  # foot up!
-            print('you pressed u = foot up!')
-            # t = filenameToTime(frames[i])
-            if current_state == 'up':
-                print('Current leg state is up ... skipping this time (' + str(t) + ')')
+    # ---- moving around
+    def goTo(self, k):
+        self.position = int(min(max(k, 0), len(self.frames) - 1))
+
+    def chooseLeg(self, leg):
+        if leg == self.leg:
+            return
+        self.save()
+        self.leg = leg
+        marks = self.marks()
+        self.message = 'now tracking ' + leg + ('  (' + str(len(marks)) + ' marks so far)' if marks else '')
+        self.goTo(self.frameOf(marks[-1][0]) if marks else 0)
+
+    def save(self):
+        if not self.unsaved:
+            return
+        saveFootData(self.excel_file, self.sheet, self.feet, self.legs)
+        self.unsaved = False
+        problems = [leg for leg in self.order if gaitFunctions.qcDownsUps(
+            [t for t, k in self.feet.get(leg, []) if k == 'd'], [t for t, k in self.feet.get(leg, []) if k == 'u'])]
+        self.message = 'saved' + ('  (check ' + ', '.join(problems) + ': downs and ups should alternate)' if problems else '')
+
+    # ---- drawing
+    def view(self):
+        frame = self.frames.get(self.position)
+        width, height = int(round(self.width * self.ui)), int(round(self.picture_height * self.ui))
+        if self.rotated:  # the zoom sets how many body lengths fit top to bottom
+            return rotatedView(frame, self.centers[self.position], self.angles[self.position],
+                               ZOOMS[self.zoom_index], self.body_length, width, height)
+        scale = min(width / frame.shape[1], height / frame.shape[0])
+        small = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        left = (width - small.shape[1]) // 2
+        top = (height - small.shape[0]) // 2
+        return cv2.copyMakeBorder(small, top, height - small.shape[0] - top, left, width - small.shape[1] - left,
+                                  cv2.BORDER_CONSTANT, value=(255, 255, 255))
+
+    def draw(self):
+        picture = self.view()
+        width = self.width
+        if self.show_help:
+            self.drawHelp(picture, self.ui)
+        pixels = picture.shape[1]
+        cv2.imshow(self.window, np.vstack([fitWidth(self.drawBanner(width), pixels, self.ui), picture,
+                                           fitWidth(self.drawDiagram(width), pixels, self.ui)]))
+
+    def drawBanner(self, width):
+        banner = np.full((self.banner_height, width, 3), 255, np.uint8)
+        last = self.stateAt(self.position)
+        if last is None:
+            state, color = 'not marked yet', DARK
+        elif last[1] == 'd':
+            state, color = 'DOWN (stance)', GREEN
+        else:
+            state, color = 'UP (swing)', ORANGE
+        cv2.putText(banner, self.leg + ': ' + state, (14, 44), FONT, 1.3, color, 3, cv2.LINE_AA)
+        info = 'frame {} of {}   {:.3f} s'.format(self.position + 1, len(self.frames), self.times[self.position])
+        info += ('   playing ' + str(SPEEDS[self.speed_index]) + 'x') if self.playing else ''
+        size = cv2.getTextSize(info, FONT, 0.85, 2)[0][0]
+        cv2.putText(banner, info, (width - size - 14, 42), FONT, 0.85, DARK, 2, cv2.LINE_AA)
+        y = 58
+        for line in self.hint_lines:
+            y += 34
+            cv2.putText(banner, line, (14, y), FONT, 0.8, DARK, 2, cv2.LINE_AA)
+        for line in wrapText(self.message, width - 28, 0.8, 2)[:2]:
+            y += 34
+            cv2.putText(banner, line, (14, y), FONT, 0.8, BLUE, 2, cv2.LINE_AA)
+        return banner
+
+    def drawHelp(self, picture, k=1):
+        ''' k = pixels per point '''
+        top, line = 20, 29
+        right = min(picture.shape[1] - 16 * k, 800 * k)
+        cv2.rectangle(picture, (int(16 * k), int(top * k)), (int(right), int((top + line * len(HELP) + 18) * k)), DARK, -1)
+        for i, text in enumerate(HELP):
+            bold = not text.startswith(' ')
+            cv2.putText(picture, text, (int(30 * k), int((top + 28 + line * i) * k)), FONT, 0.58 * k,
+                        (120, 220, 255) if bold else (255, 255, 255), int((2 if bold else 1) * k), cv2.LINE_AA)
+
+    def frameToX(self, k, width):
+        return int(self.LEFT + (width - self.LEFT - 10) * k / max(len(self.frames) - 1, 1))
+
+    def xToFrame(self, x, width):
+        return int(round((x - self.LEFT) / max(width - self.LEFT - 10, 1) * (len(self.frames) - 1)))
+
+    def drawDiagram(self, width):
+        ''' step diagram: one row per leg (number = key), dark = swing (up), white = stance (down) '''
+        height = self.ROW * len(self.order) + 50
+        bar = np.full((height, width, 3), 235, np.uint8)
+        end_x = self.frameToX(len(self.frames) - 1, width)
+        for row, leg in enumerate(self.order):
+            y = 6 + row * self.ROW
+            current = leg == self.leg
+            cv2.putText(bar, str(row + 1) + ' ' + leg, (6, y + 18), FONT, 0.65, BLUE if current else DARK,
+                        2 if current else 1, cv2.LINE_AA)
+            marks = self.feet.get(leg, [])
+            cv2.rectangle(bar, (self.LEFT, y), (end_x, y + self.ROW - 4),
+                          (255, 255, 255) if marks else (215, 215, 215), -1)
+            for i, (t, kind) in enumerate(marks):  # swing = from an up to the next down
+                if kind == 'u':
+                    following = [m for m in marks[i + 1:] if m[1] == 'd']
+                    a = self.frameToX(self.frameOf(t), width)
+                    b = self.frameToX(self.frameOf(following[0][0]), width) if following else end_x
+                    cv2.rectangle(bar, (a, y), (max(b, a + 1), y + self.ROW - 4), SWING, -1)
+            if current:
+                for t, kind in marks:
+                    x = self.frameToX(self.frameOf(t), width)
+                    cv2.line(bar, (x, y - 2), (x, y + self.ROW - 2), GREEN if kind == 'd' else ORANGE, 3)
+                cv2.rectangle(bar, (self.LEFT - 2, y - 2), (end_x + 2, y + self.ROW - 2), BLUE, 3)
+                nxt = self.predictNext()
+                if nxt is not None:
+                    x = self.frameToX(nxt[0], width)
+                    for yy in range(y - 2, y + self.ROW - 2, 6):
+                        cv2.line(bar, (x, yy), (x, yy + 3), BLUE, 3)
+        x = self.frameToX(self.position, width)
+        cv2.line(bar, (x, 2), (x, height - 40), RED, 3)
+        y, x = height - 12, 10
+        for color, text in [(SWING, 'swing'), ((255, 255, 255), 'stance'), (GREEN, 'down'),
+                            (ORANGE, 'up'), (BLUE, 'next expected'), (RED, 'now'),
+                            ((215, 215, 215), 'not tracked')]:
+            cv2.rectangle(bar, (x, y - 17), (x + 22, y + 1), color, -1)
+            cv2.rectangle(bar, (x, y - 17), (x + 22, y + 1), (150, 150, 150), 1)
+            cv2.putText(bar, text, (x + 28, y), FONT, 0.6, DARK, 1, cv2.LINE_AA)
+            x += 28 + cv2.getTextSize(text, FONT, 0.6, 1)[0][0] + 24
+        return bar
+
+    # ---- input
+    def onMouse(self, event, x, y, flags, param):
+        x, y = x / self.ui, y / self.ui  # screen pixels to points
+        if event == cv2.EVENT_LBUTTONDOWN or (event == cv2.EVENT_MOUSEMOVE and flags & cv2.EVENT_FLAG_LBUTTON):
+            if y >= self.banner_height + self.picture_height:
+                self.playing = False
+                self.goTo(self.xToFrame(x, self.width))
+
+    def onKey(self, key):
+        ''' returns True to quit '''
+        char = chr(key) if 0 < key < 256 else ''
+        if key in ARROWS['right'] or char in ['n', '.']:
+            self.playing = False
+            self.goTo(self.position + 1)
+        elif key in ARROWS['left'] or char in ['p', ',']:
+            self.playing = False
+            self.goTo(self.position - 1)
+        elif key in ARROWS['up'] or char == 'f':
+            self.goTo(self.position + 5)
+        elif key in ARROWS['down']:
+            self.goTo(self.position - 5)
+        elif char == 'b':
+            self.goTo(0)
+        elif char == 'e':
+            self.goTo(len(self.frames) - 1)
+        elif char == ' ':
+            self.playing = not self.playing
+        elif char == '[':
+            self.speed_index = max(0, self.speed_index - 1)
+        elif char == ']':
+            self.speed_index = min(len(SPEEDS) - 1, self.speed_index + 1)
+        elif char in ['d', 'u']:
+            self.playing = False
+            self.mark(char)
+        elif char == 'x':
+            self.deleteMark()
+        elif char == 'j':
+            self.playing = False
+            self.jump()
+        elif char.isdigit() and 1 <= int(char) <= len(self.order):
+            self.chooseLeg(self.order[int(char) - 1])
+        elif key == 9:  # Tab
+            todo = [leg for leg in self.order if not self.feet.get(leg) and leg != self.leg]
+            i = self.order.index(self.leg)
+            self.chooseLeg(todo[0] if todo else self.order[(i + 1) % len(self.order)])
+        elif char == 'v':
+            if self.centers is None:
+                self.message = 'no tracking data for this clip, so no rotated view'
             else:
-                current_state = 'up'
-                # get this time and add it to the list for this leg
-                footUp.append(t)
-                # print current list of times for foot down
-                print(footname + ' up: ' + ' '.join([str(x) for x in footUp]))
-                
-        elif key == ord('x'): # made a mistake and want to clear your latest entry
-            if current_state == 'up':
-                print('Erasing the last "up" value and reverting state to "down"')
-                footUp.pop()
-                current_state = 'down'
-            elif current_state == 'down':
-                print('Erasing the last "down" value and reverting state to "up"')
-                footDown.pop()
-                current_state = 'up'
-            else:
-                print('Ignoring your "x" - no current leg state!')
+                self.rotated = not self.rotated
+        elif char == 'z':
+            self.zoom_index = (self.zoom_index + 1) % len(ZOOMS)
+        elif char == 's':
+            self.unsaved = True
+            self.save()
+        elif char == 'h':
+            self.show_help = not self.show_help
+        elif char == 'q' or key == 27:
+            return True
+        return False
 
-        elif key == 27 or key == ord('q'):  # escape or quit
+    def run(self):
+        cv2.namedWindow(self.window)
+        cv2.moveWindow(self.window, 10, 10)
+        cv2.setMouseCallback(self.window, self.onMouse)
+        marks = self.marks()
+        self.goTo(self.frameOf(marks[-1][0]) if marks else 0)
+        self.message = 'tracking ' + self.leg + ('  (' + str(len(marks)) + ' marks so far)' if marks else '') + \
+                       '      h = all keys'
+        while True:
+            self.draw()
+            delay = max(1, int(1000 / (self.fps * SPEEDS[self.speed_index]))) if self.playing else 0
+            key = cv2.waitKeyEx(delay)
+            if key == -1:
+                if self.playing:
+                    if self.position >= len(self.frames) - 1:
+                        self.playing = False
+                    else:
+                        self.goTo(self.position + 1)
+                continue
+            if self.onKey(key):
+                break
+        self.save()
+        cv2.destroyAllWindows()
+        cv2.waitKey(1)
+        return self.feet
 
-            # close image window
-            cv2.destroyAllWindows()
-            cv2.waitKey(1)
-            
-            ## return foot down and foot up data for this leg
-            data = [sorted(x) for x in [footDown, footUp]]
-            
-            # this is an opportunity to do some quality control on this data
-            problem = gaitFunctions.qcDownsUps(footDown,footUp)
-            if len(problem) > 0:
-                print(problem)
-                
-            return data
+#### main ####################################################################
 
+def main(movie_file, resize=100):
+    '''
+    Track the steps of the legs in a clip. (resize is no longer used: it is kept so
+    scripts that call main(movie_file, resize) still work.)
+    '''
+    excel_exists, excel_file = gaitFunctions.checkForExcel(movie_file)
+    path_stats = gaitFunctions.loadPathStats(movie_file) if excel_exists else {}
+    pathtracking = loadSheet(excel_file, 'pathtracking') if excel_exists else None
+    if pathtracking is None or len(path_stats) == 0:
+        print('No path data for ' + movie_file + ': run autoTracker.py (and analyzeTrack.py) first')
+        return
 
-if __name__== "__main__":
+    all_times = pathtracking['times'].values.astype(float)
+    start, end = chooseBout(path_stats, all_times)
+    sheet = 'steptracking_' + str(int(start)) + '-' + str(int(end))
+    in_bout = np.where((all_times >= start - 1e-6) & (all_times <= end + 1e-6))[0]
+    first, last = int(in_bout[0]), int(in_bout[-1])
+    times = all_times[first:last + 1]
 
+    centers, angles, body_length = viewGeometry(pathtracking, path_stats, first, last)
+
+    legs = gaitFunctions.getLegNames(gaitFunctions.getNumFeet(movie_file, excel_file))
+    frames = Frames(movie_file, first, last)
+    if len(frames) < len(times):
+        times = times[:len(frames)]
+        if centers is not None:
+            centers, angles = centers[:len(frames)], angles[:len(frames)]
+
+    stepper = FrameStepper(movie_file, excel_file, sheet, legs, times, frames, centers, angles, body_length)
+    feet = stepper.run()
+
+    done = [leg for leg in stepper.order if feet.get(leg)]
+    todo = [leg for leg in stepper.order if leg not in done]
+    print('\nLegs tracked: ' + (', '.join(done) if done else 'none'))
+    print(('Still to do:  ' + ', '.join(todo)) if todo else 'All legs tracked: run analyzeSteps.py next')
+    for leg in done:
+        problem = gaitFunctions.qcDownsUps([t for t, k in feet[leg] if k == 'd'], [t for t, k in feet[leg] if k == 'u'])
+        if problem:
+            print(leg + ': ' + problem)
+    print('Saved in ' + excel_file + ', sheet ' + sheet)
+
+if __name__ == "__main__":
     if len(sys.argv) > 1:
-        
-        movie_file = sys.argv[1]
-        try:
-            resize = int(sys.argv[2])
-        except:
-            resize = 100
-            
+        main(sys.argv[1])
     else:
-        movie_file = gaitFunctions.selectFile(['mp4','mov'])
-        resize = 100
-
-    # print('Resizing to ' + str(resize) + '%')
-    main(movie_file, resize)
+        main(gaitFunctions.selectFile(['mp4', 'mov']))

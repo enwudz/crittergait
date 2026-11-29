@@ -63,126 +63,96 @@ def main(datafile):
     # while plotting, show plot options. When finished, exit.    
 
 def gaitProportionPlots(gait_df):
-    
-    # define the list of groups to compare
-    groups = sorted(np.unique(gait_df.treatment.values))
-    
-    # if control or wildtype is in the groups, put that one first in the list
-    for thing in ['wildtype','control']:
+    '''
+    stacked bars: average % of time in each gait style (ICP), for each group (treatment)
+    '''
+    import plotStyles
+
+    # define the list of groups to compare (control or wildtype first)
+    groups = sorted(np.unique(gait_df.treatment.astype(str).values))
+    for thing in ['wildtype', 'control']:
         if thing in groups:
             groups.remove(thing)
             groups = [thing] + groups
-    
-    # choose which set of legs to plot
-    # try to get species from 'individuals' column
-    individuals = gait_df.individual.values
-    individuals = np.unique(np.array([''.join([i for i in x if not i.isdigit()]) for x in individuals]))
 
-    if 'tardigrade' in individuals:
-        # need to choose lateral or rear
-        print('These are tardigrades! Which legs do you want to plot? ')
-        possibilities = ['lateral legs', 'rear legs']
-        selection = gaitFunctions.selectOneFromList(possibilities)
-        if selection == 'rear legs':
-            leg_set = 'rear'
-        else:
-            leg_set = 'lateral'
-        
-    elif 'human' in individuals:
-        leg_set = 'rear'
-    elif 'tetrapod' in individuals or 'cat' in individuals or 'dog' in individuals or 'horse' in individuals:
-        leg_set = 'four'
+    # which legs: coordinated, or special (e.g. tardigrade 4th legs) if there are data for them
+    leg_sets = [s for s in ['coordinated', 'special']
+                if any(c.endswith('(' + s + ' legs)') for c in gait_df.columns)
+                and gait_df[[c for c in gait_df.columns if c.endswith('(' + s + ' legs)')]].fillna(0).values.sum() > 0]
+    if len(leg_sets) > 1:
+        print('Which legs do you want to plot? ')
+        leg_set = gaitFunctions.selectOneFromList(leg_sets)
     else:
-        leg_set = 'lateral' # hoping for the best!
-    
-    
-    # get gait styles and colors
-    if leg_set in ['rear','two','human']:
-        all_combos, combo_colors = gaitFunctions.get_gait_combo_colors('rear')
-    elif leg_set in ['four','cat','dog','tetrapod']:
-        all_combos, combo_colors = gaitFunctions.get_gait_combo_colors('four')
-    elif leg_set in ['lateral','insect','six']:
-        all_combos, combo_colors = gaitFunctions.get_gait_combo_colors('lateral')
-    try:
-        all_combos.remove('no data')
-    except:
-        None
-    # from gait style combos, get correct column names from the gait_df ... klugey
-    gait_columns = ['% ' + gait_style + ' (' + leg_set + ' legs)' for gait_style in all_combos]
-    gait_columns = [x.replace('_',' ') for x in gait_columns]
+        leg_set = leg_sets[0] if leg_sets else 'coordinated'
 
-    # get the gait data for each group and store in a dictionary
-    group_data = {}
+    # gait style columns, e.g. '% tetrapod canonical (coordinated legs)', and their colors
+    gait_columns = [c for c in gait_df.columns if c.startswith('% ') and c.endswith('(' + leg_set + ' legs)')]
+    styles = [c[2:].replace(' (' + leg_set + ' legs)', '') for c in gait_columns]
+    patterns, colors = plotStyles.swingPatternColors()
+    style_colors = dict(zip(patterns, colors))
 
-    for group in groups:
-    
-        group_data[group] = {}
-
-        for i, gait_style in enumerate(gait_columns):
-
-            # get mean proportion from this group
-            groupData = gait_df[gait_df.treatment == group]
-            try:
-                gaitStyleData = groupData[gait_style].values
-                group_data[group][gait_style] = np.mean(gaitStyleData)
-            except:
-                print('No data for ' + gait_style + ' in ' + group )
-    
-    
-    # finished collecting the data
-    # set up a plot, with width scaled to number of groups
-    f,ax = plt.subplots(1, figsize=(4,1.2*len(groups)))
+    f, ax = plt.subplots(1, figsize=(4 + 1.2 * len(groups), 5))
     barWidth = 0.5
-
-    # print(all_combos)
-    # print(gait_columns)
-    # plot the data!
     for i, group in enumerate(groups):
-        
-        for j, combo in enumerate(all_combos):
-            
-            if j == 0:
-                bottom = 0
-                
-            if i == 0: # first dataset ... plot everything at 0 value to make labels for legend
-                ax.bar(i, 0, bottom = bottom, color = combo_colors[combo],
-                       edgecolor='white', width=barWidth, label=combo.replace('_',' '))
-            try:
-                amt = group_data[group][gait_columns[j]]
-                ax.bar(i, amt, bottom = bottom, color = combo_colors[combo],
-                    edgecolor='white', width=barWidth)
-    
-                bottom += amt
-            except:
-                print('No data for ' + gait_columns[j] + ' in ' + group)
-        
-            
-    
-    # add the group labels
-    ax.set_xticks(np.arange(len(groups))) 
-    ax.set_xticklabels(groups, fontsize=16)
-    
-    # add the gait style legend
-    handles, labels = ax.get_legend_handles_labels()
-    ax.legend(reversed(handles), reversed(labels), loc='upper left',
-              bbox_to_anchor=(1,1), ncol=1, fontsize=12)
+        group_df = gait_df[gait_df.treatment.astype(str) == group]
+        bottom = 0
+        for column, style in zip(gait_columns, styles):
+            amount = np.nanmean(group_df[column].values) if len(group_df) else 0
+            ax.bar(i, amount, bottom=bottom, color=style_colors.get(style, 'gray'), edgecolor='white',
+                   width=barWidth, label=style if i == 0 else None)
+            bottom += amount
 
-    ax.set_ylabel(leg_set + ' gait styles', fontsize = 16)
-    ax.set_ylim([0,100])
-    
-    # show the plot
+    ax.set_xticks(np.arange(len(groups)))
+    ax.set_xticklabels(groups, fontsize=16)
+    handles, labels = ax.get_legend_handles_labels()
+    ax.legend(reversed(handles), reversed(labels), loc='upper left', bbox_to_anchor=(1, 1), ncol=1, fontsize=12)
+    ax.set_ylabel(leg_set + ' leg gait styles (%)', fontsize=16)
+    ax.set_ylim([0, 100])
+    plt.tight_layout()
     plt.show()
-    
-    return
+
+def clipLegs(step_df):
+    ''' species of the clips in step_df (from the clip excel files here), and its coordinated legs '''
+    import combineCoordination
+    clips = sorted(step_df['clip'].unique())
+    species = combineCoordination.clipSpecies(clips[:1])[clips[0]]
+    coordinated_legs, special_legs = gaitFunctions.getLegLists(species, printreport=False)
+    return species, coordinated_legs, special_legs
+
+def coordinationHeatMap(step_df, species):
+    '''
+    heat map of contralateral vs. ipsilateral phase offsets (cruising steps), pooled over
+    the clips in step_df (see coordination.py)
+    '''
+    import coordination
+    pooled = None
+    for clip, clip_df in step_df.groupby('clip'):
+        try:
+            collected = coordination.collectCoordinates(species, clip_df, print_report=False)
+        except (ValueError, IndexError, KeyError, ZeroDivisionError) as problem:
+            print('    skipping ' + str(clip) + ': ' + str(problem))
+            continue
+        if pooled is None:
+            pooled = collected
+        else:
+            for k in ['contralateral phase offsets', 'ipsilateral phase offsets', 'duty factors', 'bodylength speeds']:
+                pooled[k] = list(pooled[k]) + list(collected[k])
+    if pooled is None:
+        print('Not enough steps for a coordination heat map')
+        return
+    analyzed = coordination.analyzeCoordinates(len(pooled['coordinated legs']), pooled['contralateral phase offsets'],
+                                               pooled['ipsilateral phase offsets'], pooled['duty factors'],
+                                               pooled['bodylength speeds'], print_report=True)
+    coordination.coordinationPlots(pooled | analyzed)
 
 def stepTimingPlots(step_df):
     '''
     Note: for step_timing data, can use these (just need f = figure, and step_timing dataframe)
-        gaitFunctions.stepParameterPlot(f, stepdata_df) OK
-        gaitFunctions.stepParameterLeftRightPlot(f, stepdata_df) OK
-        gaitFunctions.speedStepParameterPlot(f, stepdata_df) OK
-        gaitFunctions.swingOffsetPlot(f, stepdata_df) OK
-        gaitFunctions.metachronalLagLRPlot(f, stepdata_df) OK
+        gaitFunctions.stepParameterPlot(f, stepdata_df, legs)
+        gaitFunctions.stepParameterLeftRightPlot(f, stepdata_df, legs)
+        gaitFunctions.speedStepParameterPlot(f, stepdata_df, legs)
+        gaitFunctions.metachronalLagLRPlot(f, stepdata_df, legs)
+        and the coordination heat map from coordination.py
     '''
     
     # what individuals are present in the data set?
@@ -192,6 +162,7 @@ def stepTimingPlots(step_df):
     print('Which individual(s) would you like to see?')
     selection = gaitFunctions.selectMultipleFromList(uniq_ids)
     selected_df = step_df[step_df['uniq_id'].isin(selection)]
+    species, coordinated_legs, special_legs = clipLegs(selected_df)
     
     # offer plot options
     plotting = True
@@ -203,31 +174,29 @@ def stepTimingPlots(step_df):
             
         elif selected_plot == 'step parameters':
             f, axes = plt.subplots(1,5, figsize=(14,3), constrained_layout=True)
-            f = gaitFunctions.stepParameterPlot(f, selected_df)
+            f = gaitFunctions.stepParameterPlot(f, selected_df, coordinated_legs + special_legs)
             plotMessage(selected_plot)
             plt.show()
             
         elif selected_plot == 'left vs. right':
             f, axes = plt.subplots(1,5, figsize = (14,3), constrained_layout=True)
-            f = gaitFunctions.stepParameterLeftRightPlot(f, selected_df)
+            f = gaitFunctions.stepParameterLeftRightPlot(f, selected_df, coordinated_legs)
             plotMessage(selected_plot)
             plt.show()
             
         elif selected_plot == 'speed vs. steps':
             f, axes = plt.subplots(1,5, figsize = (14,3), constrained_layout=True)
-            f = gaitFunctions.speedStepParameterPlot(f, selected_df)
+            f = gaitFunctions.speedStepParameterPlot(f, selected_df, coordinated_legs)
             plotMessage(selected_plot)
             plt.show()  
             
-        elif selected_plot == 'swing offsets':
-            f, axes = plt.subplots(2,3, figsize = (10,6), constrained_layout=True)
-            f = gaitFunctions.swingOffsetPlot(f, selected_df)
+        elif selected_plot == 'coordination':
             plotMessage(selected_plot)
-            plt.show()  
+            coordinationHeatMap(selected_df, species)
             
         elif selected_plot == 'metachronal lag':
             f, axes = plt.subplots(1,2, figsize = (8,3), constrained_layout=True)
-            f = gaitFunctions.metachronalLagLRPlot(f, selected_df)
+            f = gaitFunctions.metachronalLagLRPlot(f, selected_df, coordinated_legs)
             plotMessage(selected_plot)
             plt.show()
             
@@ -245,13 +214,13 @@ def selectStepPlot():
     option_list = ['step parameters',
                    'left vs. right',
                    'speed vs. steps',
-                   'swing offsets',
+                   'coordination',
                    'metachronal lag']
     
     option_descriptions = ['show step parameters (stance, swing, duty factor, cycle, distance)',
                            'show step parameters comparing left vs. right lateral legs',
                            'show scatter plot of speed vs step parameters (for lateral legs)',
-                           'show swing-swing timing offsets',
+                           'heat map of contralateral vs. ipsilateral swing offsets (coordination.py)',
                            'show elapsed time between 3rd leg swing and 1st leg swing']
     
     for i in np.arange(len(option_list)):

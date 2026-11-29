@@ -92,6 +92,9 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
         manual_width = path_stats['manual width (pixels)']
     else:
         manual_width = np.nan
+
+    # frame used for the manual measurements (manualCritterMeasurement)
+    manual_frame = path_stats.get('manual measurement frame', np.nan)
     
     # get scale (conversion between pixels and real distance)
     scale, unit = getScale(path_stats, movie_file)
@@ -154,9 +157,6 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
         turns = np.zeros(len(turns))
         too_slow = np.zeros(len(too_slow))
     
-    # get % cruising
-    non_cruising_proportion = np.count_nonzero(stops + turns + too_slow) / len(stops)
-    cruising_proportion = np.round( ( 1 - non_cruising_proportion ) * 100, 2)
     
     # get medians for critter size: area and length
     median_area_pixels = np.median(areas)
@@ -244,6 +244,9 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
             cruise_bout_total_distance += np.sum(distance[start_idx:end_idx])/scale
             num_cruising_frames +=  (end_idx - start_idx)
 
+    # % cruising = % of frames in cruise bouts (at least 3 s with no stop, no turn, not too slow)
+    cruising_proportion = np.round(num_cruising_frames * 100 / len(frametimes), 2)
+
     #### convert cruising speed with scale
     if len(speeds_during_cruising) > 0:
         speeds_during_cruising = np.array(speeds_during_cruising)
@@ -287,7 +290,7 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
     
     parameters = ['scale', 'unit', 'body area (pixels^2)', 'body area (scaled)',
                   'body length (pixels)', 'body length (scaled)', 'manual length (pixels)',
-                  'body width (pixels)', 'body width (scaled)', 'manual width (pixels)',
+                  'body width (pixels)', 'body width (scaled)', 'manual width (pixels)', 'manual measurement frame',
                   'clip duration','total distance', 'total bodylengths',
                   'average speed', 'average bodylengths/sec', 
                   'explore values', 'median explore index',
@@ -299,7 +302,7 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
                   'cruise definition', 'cruise speed threshold (bodylengths/sec)']
     vals = [scale, unit, median_area_pixels, median_area_scaled,
             median_length_pixels, median_length_scaled, manual_length,
-            median_width_pixels, median_width_scaled, manual_width,
+            median_width_pixels, median_width_scaled, manual_width, manual_frame,
             clip_duration, total_distance, total_bodylengths,
             average_speed, bodylength_speed, 
             printed_explore_list, median_explore_index,

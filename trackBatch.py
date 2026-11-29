@@ -74,17 +74,18 @@ def clipStatus(movie_file):
 #### the steps ###############################################################
 
 def rawVideos():
-    ''' movies here that have not been time-stamped and split into clips yet '''
+    ''' movies here that have not been split into clips yet (not marked or time-stamped) '''
     return [m for m in getMovies() if not isClip(m) and '_timestamps' not in m]
 
 def videosToSplit():
     ''' excel files in original_videos (they move to video_archive once split) '''
     return sorted(os.path.basename(x) for x in glob.glob(os.path.join('original_videos', '*.xlsx')))
 
-def niceFrames():
-    if not os.path.isdir('original_videos'):
+def measuredFrames():
+    ''' frames saved by the manual sizer (one per clip), for grabCritter '''
+    if not os.path.isdir('measured_frames'):
         return []
-    return sorted(x for x in os.listdir('original_videos') if 'niceframe' in x)
+    return sorted(x for x in os.listdir('measured_frames') if x.endswith('_measured_frame.png'))
 
 def clips():
     ''' movie clips here (names end in _start-end, from splitMovie), or any movie with an excel file '''
@@ -102,13 +103,14 @@ def getMovies():
 # each step: menu key, script, short label, what it does, group,
 #   which files it works on, status that means 'done', status needed first
 STEPS = [
-    ('1', 'timeStamper.py', 'timeStamper', 'time-stamp raw videos, make excel files', 'PREPARE VIDEOS', rawVideos, None, None),
+    ('1', 'clipMarker.py', 'clipMarker', 'mark the clips in raw videos, then cut them', 'PREPARE VIDEOS', rawVideos, None, None),
     ('2', 'splitMovie.py', 'splitMovie', "cut clips using the 'clip times' sheet", 'PREPARE VIDEOS', videosToSplit, None, None),
-    ('3', 'grabCritter.py', 'grabCritter', 'crop a nice frame of the animal', 'PREPARE VIDEOS', niceFrames, None, None),
-    ('4', 'autoTracker.py', 'autoTracker', 'track the path, then analyze it', 'TRACK THE PATH', clips, 'tracked', None),
-    ('5', 'clickerTracker.py', 'clickerTracker', 'track by clicking (if autoTracker fails)', 'TRACK THE PATH', clips, 'tracked', None),
-    ('6', 'analyzeTrack.py', 'analyzeTrack', 'analyze paths (stop speed, group cruising)', 'TRACK THE PATH', clips, 'analyzed', 'tracked'),
-    ('7', 'batchclipManualMeasurements.py', 'manual sizer', 'measure length and width by hand', 'TRACK THE PATH', clips, 'measured', 'analyzed'),
+    ('t', 'timeStamper.py', 'timeStamper', 'old way: time-stamp videos, type clip times', 'PREPARE VIDEOS', rawVideos, None, None),
+    ('3', 'autoTracker.py', 'autoTracker', 'track the path, then analyze it', 'TRACK THE PATH', clips, 'tracked', None),
+    ('4', 'clickerTracker.py', 'clickerTracker', 'track by clicking (if autoTracker fails)', 'TRACK THE PATH', clips, 'tracked', None),
+    ('5', 'analyzeTrack.py', 'analyzeTrack', 'analyze paths (stop speed, group cruising)', 'TRACK THE PATH', clips, 'analyzed', 'tracked'),
+    ('6', 'batchclipManualMeasurements.py', 'manual sizer', 'measure length and width on a chosen frame', 'MEASURE', clips, 'measured', 'analyzed'),
+    ('7', 'grabCritter.py', 'grabCritter', 'crop the measured frame of the animal', 'MEASURE', measuredFrames, None, None),
     ('8', 'frameStepper.py', 'frameStepper', 'record leg up/down times (one clip)', 'STEPS', clips, 'steps', 'analyzed'),
     ('9', 'analyzeSteps.py', 'analyzeSteps', 'step timing and gait styles', 'STEPS', clips, 'steps_analyzed', 'steps'),
     ('p', 'plotClip.py', 'plotClip', 'look at the plots for all clips', 'LOOK', clips, None, 'analyzed'),
@@ -152,7 +154,7 @@ def main():
         runStep(step)
 
 # steps to suggest next, in pipeline order (optional steps are left out)
-MAIN_PATH = ['timeStamper.py', 'splitMovie.py', 'autoTracker.py', 'frameStepper.py', 'analyzeSteps.py']
+MAIN_PATH = ['clipMarker.py', 'splitMovie.py', 'autoTracker.py', 'frameStepper.py', 'analyzeSteps.py']
 
 def mainMenu():
     print()
@@ -298,7 +300,12 @@ def runStep(step):
         return
 
     # questions for the whole batch, asked before it starts
-    if script == 'timeStamper.py':
+    if script == 'clipMarker.py':
+        import clipMarker
+        print('\nEach video opens in a window: check the suggested clips, then Enter to cut (h = help, q = skip)')
+        run = lambda f: clipMarker.main(f)
+
+    elif script == 'timeStamper.py':
         import timeStamper
         for folder in ['original_videos', 'timestamped_videos']:
             Path(folder).mkdir(exist_ok=True)
@@ -310,7 +317,7 @@ def runStep(step):
 
     elif script == 'grabCritter.py':
         import grabCritter
-        run = lambda f: grabCritter.main(os.path.join('original_videos', f))
+        run = lambda f: grabCritter.main(os.path.join('measured_frames', f))
 
     elif script == 'autoTracker.py':
         import autoTracker
@@ -361,7 +368,13 @@ def runStep(step):
 
     elif script == 'batchclipManualMeasurements.py':
         import batchclipManualMeasurements
-        run = lambda f: batchclipManualMeasurements.doMeasurements([os.path.splitext(f)[0] + '.xlsx'])
+        already = [f for f in selected if clipStatus(f)['measured']]
+        redo = False
+        if already:
+            redo = askYesNo('\n' + str(len(already)) + ' of these clips are already measured. Measure them again?', default=False)
+        print('\nFor each clip, a frame is chosen where the animal is stretched out, straight and near the center.')
+        print('Drag a line for the LENGTH, press Enter, then a line for the WIDTH, press Enter (s = skip a clip).')
+        run = lambda f: batchclipManualMeasurements.doMeasurements([f], redo=redo)
 
     elif script == 'analyzeSteps.py':
         import analyzeSteps

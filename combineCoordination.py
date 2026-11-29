@@ -1,238 +1,181 @@
-#!/usr/bin/python
-
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 '''
-Takes dataframes from combined excel file
-Finds uniq ids
-Finds clip ids for each uniq id
+Coordination of the legs for each individual, from a combined file (from combineClips.py).
+Adds (or replaces) a 'coordination' sheet in that file: one row per individual.
 
-From each clip, get step_df, gait_df, and species
-From these, run coordination
+For each clip (using coordination.py):
+  - coordinated legs: for each step, the phase offsets of the next swing of the anterior
+    ipsilateral leg and of the contralateral leg, plus duty factor and speed.
+    Only steps taken while cruising are used, compared only with swings of the other legs
+    that are also in cruising steps.
+    Per clip: the 3D coordination index (1 - mean distance to the densest
+    (contralateral offset, ipsilateral offset, duty factor) point), and the 2D index
+    (the same, from the two offsets only)
+  - special legs (e.g. tardigrade 4th legs): contralateral offset and duty factor of each step,
+    and for each swing, the proportion of it when the 'coordinated' leg is also swinging
 
-add coord_data to individual info
+Then for each individual, its clips are pooled and analyzed together (densest point,
+% of steps close to it, closest ICP grid point ...), and the per-clip indices are averaged.
 
+usage:
+    python combineCoordination.py                    choose a combined file
+    python combineCoordination.py folder_combined.xlsx
+
+Also runs at the end of combineClips.py.
 '''
 
+import os
+import sys
+import numpy as np
+import pandas as pd
 import coordination
 import gaitFunctions
-import sys
-import pandas as pd
-import numpy as np
-import initializeClip
 
-def getCombinedStepDF(combined_file):
-    return pd.read_excel(combined_file, sheet_name='step_timing', index_col=None)
+# values from each clip that are pooled for each individual (saved as lists of numbers)
+POOLED = ['contralateral phase offsets', 'ipsilateral phase offsets', 'duty factors', 'bodylength speeds',
+          'special leg contralateral phase offsets', 'special leg duty factors',
+          'L: proportions of overlap for each swing', 'R: proportions of overlap for each swing']
+
+# results of analyzing each individual's pooled values
+ANALYZED = ['num analyzed steps', 'mean duty factor in analyzed steps', 'mean bodylength speed in analyzed steps',
+            'top icp gridpoint', '% steps near densest point', '3d coordination index', '2d coordination index',
+            'best 3d point',
+            'special leg num analyzed steps', 'special leg coordinated swing index',
+            'contra offset vs duty factor top point', 'special leg coordination consistency index']
+
+# indices calculated for each clip (and averaged for each individual)
+PER_CLIP = {'per clip coordination index 3d': '3d coordination index',
+            'per clip coordination index 2d': '2d coordination index',
+            'per clip special coordinated swing index': 'special leg coordinated swing index',
+            'per clip special coordination consistency index': 'special leg coordination consistency index'}
+
+def asText(values):
+    ''' a list of numbers as text that is easy to read back: "0.25 0.3333 0.5" '''
+    return ' '.join(str(round(float(v), 4)) for v in np.atleast_1d(values))
+
+#### species of each clip ####################################################
+
+def clipSpecies(clips, folder='.'):
+    '''
+    {clip: species}: from the identity sheet of the clip's own excel file if it is in
+    the folder, otherwise guessed from the clip name, otherwise asked (once).
+    '''
+    import initializeClip
+    species, asked = {}, None
+    for clip in clips:
+        excel = os.path.join(folder, clip + '.xlsx')
+        found = None
+        if os.path.exists(excel):
+            info = gaitFunctions.loadIdentityInfo('', excel) or {}
+            if isinstance(info.get('species'), str) and info['species'].strip():
+                found = info['species'].strip()
+        if found is None:
+            guess = initializeClip.guessSpecies(clip)[0]
+            if guess != 'unknown':
+                found = guess
+        if found is None:
+            if asked is None:
+                asked = input('What species are the clips in this file (e.g. tardigrade)? ').strip() or 'tardigrade'
+            found = asked
+        species[clip] = found
+    return species
+
+#### one clip ################################################################
+
+def analyzeClip(species, step_df, gait_df):
+    '''
+    coordination of one clip: (pooled values, per-clip indices, ICP grid counts)
+    Raises ValueError (etc.) if the clip has too few steps.
+    '''
+    collected = coordination.collectCoordinates(species, step_df, print_report=False)
+    collected, grid_counts = coordination.countPointsInICPs(collected, print_report=False)
+    analyzed = coordination.analyzeCoordinates(len(collected['coordinated legs']),
+                                               collected['contralateral phase offsets'],
+                                               collected['ipsilateral phase offsets'],
+                                               collected['duty factors'], collected['bodylength speeds'],
+                                               print_report=False)
+    if len(collected['special legs']) > 0:
+        special = coordination.specialLegs(collected, gait_df, step_df, print_report=False, do_plots=False)
+        collected = collected | special
+        analyzed = analyzed | analyzeSpecial(species, collected)
+    pooled = {k: np.atleast_1d(collected[k]) for k in POOLED if k in collected}
+    per_clip = {k: analyzed[v] for k, v in PER_CLIP.items() if v in analyzed}
+    return pooled, per_clip, grid_counts
+
+def analyzeSpecial(species, values):
+    ''' special leg analysis of (pooled) values, or {} if there are none '''
+    if len(values.get('special leg contralateral phase offsets', [])) == 0:
+        return {}
+    return coordination.analyzeSpecialLegCoordination(
+        species, values['special leg contralateral phase offsets'], values['special leg duty factors'],
+        values.get('L: proportions of overlap for each swing', np.array([])),
+        values.get('R: proportions of overlap for each swing', np.array([])), print_report=False)
+
+#### all individuals #########################################################
+
+def coordinationTable(all_step_df, gait_speeds_df, species_of_clip):
+    '''
+    one row per individual (uniq_id): pooled coordination analysis of all its clips.
+    all_step_df and gait_speeds_df are the step_timing and gait_speeds sheets of a combined file.
+    '''
+    individuals = {}  # uniq_id: {'species', 'pooled': {key: [arrays]}, 'per clip': {key: []}, 'grid': {point: count}}
+    steps_by_clip = dict(tuple(all_step_df.groupby('clip')))
+    gaits_by_clip = dict(tuple(gait_speeds_df.groupby('clip'))) if len(gait_speeds_df) else {}
+    for clip, step_df in steps_by_clip.items():
+        species = species_of_clip[clip]
+        try:
+            pooled, per_clip, grid_counts = analyzeClip(species, step_df, gaits_by_clip.get(clip, pd.DataFrame()))
+        except (ValueError, IndexError, KeyError, ZeroDivisionError) as problem:
+            print('    skipping ' + str(clip) + ' for coordination: ' + str(problem))
+            continue
+        uid = step_df['uniq_id'].values[0]
+        ind = individuals.setdefault(uid, {'species': species, 'pooled': {}, 'per clip': {}, 'grid': {}})
+        for k, v in pooled.items():
+            ind['pooled'].setdefault(k, []).append(v)
+        for k, v in per_clip.items():
+            ind['per clip'].setdefault(k, []).append(v)
+        for point, count in grid_counts.items():
+            ind['grid'][point] = ind['grid'].get(point, 0) + count
+
+    rows, grid_points = [], []
+    for uid in sorted(individuals):
+        ind = individuals[uid]
+        values = {k: np.concatenate(v) for k, v in ind['pooled'].items()}
+        coordinated_legs, special_legs = gaitFunctions.getLegLists(ind['species'], printreport=False)
+        analyzed = coordination.analyzeCoordinates(len(coordinated_legs), values['contralateral phase offsets'],
+                                                   values['ipsilateral phase offsets'], values['duty factors'],
+                                                   values['bodylength speeds'], print_report=False)
+        if special_legs:
+            analyzed = analyzed | analyzeSpecial(ind['species'], values)
+
+        row = {'uniq id': uid}
+        row.update({k: analyzed.get(k, np.nan) for k in ANALYZED})
+        row.update({k: asText(values[k]) if k in values else np.nan for k in POOLED})
+        row.update({k: asText(ind['per clip'][k]) if k in ind['per clip'] else np.nan for k in PER_CLIP})
+        row.update({k.replace('per clip', 'average'): np.mean(ind['per clip'][k]) if k in ind['per clip'] else np.nan
+                    for k in PER_CLIP})
+        row.update(ind['grid'])
+        grid_points.extend(p for p in ind['grid'] if p not in grid_points)
+        rows.append(row)
+
+    columns = (['uniq id'] + ANALYZED + POOLED + list(PER_CLIP) +
+               [k.replace('per clip', 'average') for k in PER_CLIP] + grid_points)
+    return pd.DataFrame(rows, columns=columns)
 
 def main(combined_file):
+    print('Reading ' + combined_file + ' ...')
+    sheets = pd.read_excel(combined_file, sheet_name=['step_timing', 'gait_speeds'], index_col=None)
+    all_step_df, gait_speeds_df = sheets['step_timing'], sheets['gait_speeds']
+    species = clipSpecies(sorted(all_step_df['clip'].unique()), os.path.dirname(os.path.abspath(combined_file)))
+    df = coordinationTable(all_step_df, gait_speeds_df, species)
+    print('Adding coordination data for ' + str(len(df)) + ' individuals to ' + combined_file)
+    with pd.ExcelWriter(combined_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+        df.to_excel(writer, index=False, sheet_name='coordination')
+    return df
 
-    # this code is eventually going to combineClips
-    print_report = False
-
-    # what data do we want to keep from the coordination analysis?
-    keepers_coordinates, keepers_analyzed = getCoordinationKeepers()
-
-    ### combineClips makes all_step_df with the combined step timing data
-    # or I can get all_step_df from a combined excel file like this:
-    all_step_df = getCombinedStepDF(combined_file)
-
-    ### combineClips makes gait_speeds_df with the per-frame ICPs and speeds
-    # or I can get this from the combined excel file like this:
-    gait_speeds_df = pd.read_excel(combined_file, sheet_name='gait_speeds', index_col=None)
-
-    # from all_step_df, get all clips 
-    clips = np.unique(all_step_df['clip'].values)
-
-    # Make a dictionary keyed by uniqID of individuals
-    coord_data = {} 
-    # e.g. coord_data[individual][contra offsets] = [array of contra offsets]
-
-    # go through clips and collect data for each individual
-    for clip in clips:# [:10]:
-
-        ### CAN GET SPECIES FROM CLIP NAME
-        species, _, _ = initializeClip.guessSpecies(clip)
-        coordinated_legs, special_legs = gaitFunctions.getLegLists(species, print_report)
-        # print(clip, species) # testing
-
-        # get the step_df for this particular clip
-        step_df = all_step_df[all_step_df['clip']==clip]
-
-        # get the gait_df for this particualr clip
-        gait_df = gait_speeds_df[gait_speeds_df['clip']==clip]
-
-        # what is the uniqID of the individual we are looking at
-        uniq_id = step_df['uniq_id'].values[0]
-        # print('for ' + clip + ' we are looking at ' + uniq_id) # testing
-
-        # get gridpoints
-        gridded_icp_coordinates = coordination.icpCoordinates(len('coordinated legs'))
-        
-        try:
-            # collect the coordination data for this clip (for coordinated legs)
-            collected_coordinates = coordination.collectCoordinates(species, step_df, print_report)
-            # print(clip, np.mean(collected_coordinates['bodylength speeds']), collected_coordinates['bodylength speeds']) # testing OK
-            
-            # Get the counts of offset intersection in the gridded ICP points for this clip
-            collected_coordinates, gridded_icp_counts = coordination.countPointsInICPs(collected_coordinates, print_report)
-            gridpoints = list(gridded_icp_counts.keys())
-            
-            # Add SPECIAL LEG data to collected_coordinates before analyzing
-            if len(special_legs) > 0:
-                special_collected_coordinates = coordination.specialLegs(collected_coordinates, gait_df, step_df, print_report, do_plots=False)
-                special_analyzed_coordinates = coordination.analyzeSpecialLegCoordination(species, 
-                                                                        special_collected_coordinates['special leg contralateral phase offsets'], 
-                                                                        special_collected_coordinates['special leg duty factors'], 
-                                                                        special_collected_coordinates['L: proportions of overlap for each swing'], 
-                                                                        special_collected_coordinates['R: proportions of overlap for each swing'], 
-                                                                        print_report)
-                special_coordinated_swing_index = special_analyzed_coordinates['special leg coordinated swing index']
-                special_coordination_consistency_index = special_analyzed_coordinates['special leg coordination consistency index']
-
-            # Combine collected data
-            collected_coordinates = collected_coordinates | special_collected_coordinates
-
-            # Get the important per-clip values (the coordination indices for this clip)
-            analyzed_coordinates = coordination.analyzeCoordinates(collected_coordinates['num legs'], 
-                                                collected_coordinates['contralateral phase offsets'], 
-                                                collected_coordinates['ipsilateral phase offsets'], 
-                                                collected_coordinates['duty factors'], 
-                                                collected_coordinates['bodylength speeds'],
-                                                print_report)
-            coordination_index_3d = analyzed_coordinates['3d coordination index']
-            # print('hithere',clip, coordination_index_3d, special_coordinated_swing_index, special_coordination_consistency_index) # testing 
-
-        except:
-            print('    skipping ' + clip + ' ... not enough steps for coordination analysis.')
-            continue
-
-        # Do we already have data for this individual? Add information from this clip if so
-        if uniq_id in coord_data.keys():
-            
-            # add specific keys from collected_coordinates
-            for k in keepers_coordinates:
-                coord_data[uniq_id][k] = np.append(coord_data[uniq_id][k], collected_coordinates[k])
-            
-            # add coordination indices for this clip
-            coord_data[uniq_id]['per clip coordination index 3d'] = np.append(coord_data[uniq_id]['per clip coordination index 3d'], 
-                                                                     coordination_index_3d)
-            if len(special_legs) > 0:
-                coord_data[uniq_id]['per clip special coordinated swing index'] = np.append(coord_data[uniq_id]['per clip special coordinated swing index'], 
-                                                                        special_coordinated_swing_index)
-                coord_data[uniq_id]['per clip special coordination consistency index'] = np.append(coord_data[uniq_id]['per clip special coordination consistency index'], 
-                                                                        special_coordination_consistency_index)
-
-            # add grid point counts from gridded_icp_counts
-            for p in gridded_icp_counts.keys():
-                coord_data[uniq_id][p] = coord_data[uniq_id][p] + gridded_icp_counts[p]
-        
-        # If we do not already have data for this individual, start to collect it
-        else:
-            
-            # set up a dictionary for this individual 
-            coord_data[uniq_id] = {}
-
-            for k in keepers_coordinates:
-                coord_data[uniq_id][k] = collected_coordinates[k]
-
-            coord_data[uniq_id]['per clip coordination index 3d'] = np.array(coordination_index_3d)
-            if len(special_legs) > 0:
-                coord_data[uniq_id]['per clip special coordinated swing index'] = np.array(special_coordinated_swing_index)
-                coord_data[uniq_id]['per clip special coordination consistency index'] = np.array(special_coordination_consistency_index)
-
-            for p in gridpoints:
-                coord_data[uniq_id][p] = gridded_icp_counts[p]
-            
-    # done COLLECTING data for all clips for all individuals
-    # Go through individuals and do ANALYSIS on the aggregated coordinates, and keep the data we want to keep
-    for uniq_id in coord_data.keys():
-
-        # Now that we have aggregated the data from all the clips, we need to analyze the aggregated data for this individual
-        analyzed_coordinates = coordination.analyzeCoordinates(len(coordinated_legs), 
-                                                               coord_data[uniq_id]['contralateral phase offsets'], 
-                                                               coord_data[uniq_id]['ipsilateral phase offsets'], 
-                                                               coord_data[uniq_id]['duty factors'], 
-                                                               coord_data[uniq_id]['bodylength speeds'],
-                                                               print_report)
-        
-        # Analyze the rear leg simultaneous swings for this individual
-        if len(special_legs) > 0:
-            # WORKING need to change specialLegs to take the arrays we need, not the entire dictionary
-            # print('hohoho', coord_data[uniq_id]['special leg contralateral phase offsets']) # testing never got here
-            special_analyzed_coordinates = coordination.analyzeSpecialLegCoordination(species, 
-                                                                     coord_data[uniq_id]['special leg contralateral phase offsets'], 
-                                                                     coord_data[uniq_id]['special leg duty factors'], 
-                                                                     coord_data[uniq_id]['L: proportions of overlap for each swing'], 
-                                                                     coord_data[uniq_id]['R: proportions of overlap for each swing'], 
-                                                                     print_report)
-            analyzed_coordinates = analyzed_coordinates | special_analyzed_coordinates
-
-        # Get averages for the per-clip values of coordination indices
-        perclip_indices = ['per clip coordination index 3d',
-                           'per clip special coordinated swing index',
-                           'per clip special coordination consistency index'
-        ]
-        newkeys = []
-        for k in perclip_indices:
-            if k in coord_data[uniq_id].keys():
-                newk = k.replace('per clip','average')
-                newkeys.append(newk)
-                coord_data[uniq_id][newk] = np.mean(coord_data[uniq_id][k])
-
-        # add the analyzed data to the dictionary for this individual
-        for k in keepers_analyzed:
-            coord_data[uniq_id][k] = analyzed_coordinates[k]
-
-    # WORKING Add the data for each individual to the dataframe vectors
-    all_keepers =  keepers_analyzed + keepers_coordinates + perclip_indices + newkeys + gridpoints
-    d = {'uniq id': [individual for individual in sorted(coord_data.keys())]}
-    
-    for k in all_keepers:
-        d[k] = [coord_data[individual][k] if k in coord_data[individual].keys() else np.nan for individual in sorted(coord_data.keys())]
-
-    # print(d['special leg num analyzed steps']) # testing
-
-    df = pd.DataFrame(d)
-    print('Adding coordination data to ' + combined_file)
-    with pd.ExcelWriter(combined_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
-            df.to_excel(writer, index=False, sheet_name='coordination')
-
-
-def getCoordinationKeepers():
-    
-    keepers_coordinates = [
-        'contralateral phase offsets',
-        'ipsilateral phase offsets',
-        'duty factors',
-        'bodylength speeds',
-        # special legs
-        'special leg contralateral phase offsets',
-        'special leg duty factors',
-        'L: proportions of overlap for each swing',
-        'R: proportions of overlap for each swing'
-    ]
-
-    keepers_analyzed = [
-        'num analyzed steps',
-        'mean duty factor in analyzed steps',
-        'mean bodylength speed in analyzed steps',
-        'top icp gridpoint',
-        'top icp percentage',
-        '3d coordination index',
-        'best 3d point',
-        # special legs
-        'special leg num analyzed steps',
-        'special leg coordinated swing index',
-        'contra offset vs duty factor top point',
-        'special leg coordination consistency index'
-    ]
-
-    return keepers_coordinates, keepers_analyzed
-
-if __name__== "__main__":
-
+if __name__ == "__main__":
     if len(sys.argv) > 1:
-        combined_file = sys.argv[1]
-        print('Looking at ' + combined_file)
+        main(sys.argv[1])
     else:
-        combined_file = gaitFunctions.selectFile(['*xlsx'])
-     
-    main(combined_file)
+        main(gaitFunctions.selectFile(['xlsx']))

@@ -110,7 +110,6 @@ def setup_movie(movie_file):
     info['fps'] = vid_fps
     info['duration'] = vid_length
     info['#frames'] = vid_frames
-    info['nice image'] = 0
     info['collector'] = ''
 
     excel_filename = make_identity_sheet(info)
@@ -128,7 +127,6 @@ def make_identity_sheet(info):
     print(' ... making an excel file: ' + excel_filename)
     print_order = gaitFunctions.identityPrintOrder()
     print_order.insert(1,'collector')
-    print_order.append('nice image')
     vals = [info[x] for x in print_order if x in print_order]
     d = {'Parameter':print_order,'Value':vals}
     df = pd.DataFrame(d)

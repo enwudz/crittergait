@@ -1,266 +1,187 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Wed Feb  8 10:14:59 2023
+Created on Wed Feb  8 10:14:59 2023, updated Nov 2026
 
 @author: iwoods
 
-if want to compare step track timing
-    add _1 to the 'old' steptracking sheets (steptracking etc) to archive them
-    do step tracking again
-    
-compare the step data in the sheets: 
-    compare step timing
-        for each leg
-            calculate pearson coefficient for DOWNS, for UPS, and get average
-        plot each leg different color? close = down, open = up?)
-        plot all legs or a selected leg
-    
-for each stepdata group ... 
-    get the parameters for each step and compare those across . . . stance time, etc.
+Quality control for leg tracking: compare two trackings of the same clip
+(e.g. two people, or the same person twice).
 
+How: make a copy of the clip's movie and excel file with a different name
+(e.g. clip_round2.mp4 and clip_round2.xlsx), track the legs in each with
+frameStepper.py, run analyzeSteps.py on each, then run this.
+
+usage:
+    python qcStepTracking.py                         choose two excel files
+    python qcStepTracking.py round1.xlsx round2.xlsx
+
+Shows three comparisons:
+  1. foot down and foot up times: round 1 vs. round 2, each leg a color
+     (filled = down, open = up), with the correlation (Pearson r) for each leg and
+     the mean difference in time between matching events
+  2. step parameters (stance, swing, gait cycle, duty factor) of each leg set
+  3. gait styles (ICPs) of each leg set, and how well they agree frame by frame
 """
 
-import numpy as np
-from scipy.stats.stats import pearsonr 
-import matplotlib.pyplot as plt
-import gaitFunctions
 import sys
+import numpy as np
 import pandas as pd
+import matplotlib.pyplot as plt
+from scipy.stats import pearsonr
+import gaitFunctions
 
-def main():
-    
-    # find excel files
-    excel_files = gaitFunctions.getFileList(['xlsx'])
-    
-    # select two movie files to compare ... need to have frame stepper done
-    print('\nSelect TWO excel files to compare . . .')
-    selected_files = gaitFunctions.selectMultipleFromList(excel_files)
+PARAMETERS = ['stance', 'swing', 'gait', 'duty']
 
-    if len(selected_files) == 2:
-        excel_file_1, excel_file_2 = selected_files
-    else:
-        sys.exit('Please select TWO files only')
-    
-    # # scatter plot of down and up times for all legs
-    mov_data_1, excel_filename = gaitFunctions.loadUpDownData(excel_file_1)
-    mov_data_2, excel_filename = gaitFunctions.loadUpDownData(excel_file_2)
-    scatterLegTimes(mov_data_1, mov_data_2)
+def main(excel_file_1=None, excel_file_2=None):
+    if excel_file_1 is None or excel_file_2 is None:
+        excel_files = gaitFunctions.getFileList(['xlsx'])
+        print('\nSelect TWO excel files to compare . . .')
+        selected = gaitFunctions.selectMultipleFromList(excel_files)
+        if len(selected) != 2:
+            sys.exit('Please select TWO files only')
+        excel_file_1, excel_file_2 = selected
+    files = [excel_file_1, excel_file_2]
 
-    # compare step parameters between runs
-    # lateral legs, rear legs ... so 4x2 plot of pairs
-    plotLegParameterComps(excel_file_1, excel_file_2)
-       
-    # compare gait styles between different runs
-    # lateral legs, rear legs ... so 2x1 plot of pairs
-    plotGaitstyleComps(excel_file_1, excel_file_2)
-    
-    
-def gaitDifferenceScore(excel_file_1, excel_file_2):
-    times, lateral_gait_style_vector_1 = gaitFunctions.getGaitStyleVec(excel_file_1, 'lateral')
-    times, lateral_gait_style_vector_2 = gaitFunctions.getGaitStyleVec(excel_file_2, 'lateral')
-    times, rear_gait_style_vector_1 = gaitFunctions.getGaitStyleVec(excel_file_1, 'rear')
-    times, rear_gait_style_vector_2 = gaitFunctions.getGaitStyleVec(excel_file_2, 'rear')
-    
-    lateral_combos, combo_colors = gaitFunctions.get_gait_combo_colors('lateral')
-    rear_combos, combo_colors = gaitFunctions.get_gait_combo_colors('rear')
-    
-    # for each combo, get # in each list, get absolute value of difference
-    # calculate: number of differences / 2 * length of times vector
-    num_differences = 0
-    for combo in lateral_combos:
-        count_1 = np.count_nonzero(lateral_gait_style_vector_1 == combo)
-        count_2 = np.count_nonzero(lateral_gait_style_vector_2 == combo)
-        diff = np.abs(count_1-count_2)
-        num_differences += diff
+    species = (gaitFunctions.loadIdentityInfo('', excel_file_1) or {}).get('species', 'tardigrade')
+    coordinated_legs, special_legs = gaitFunctions.getLegLists(species, printreport=False)
+    leg_sets = {'coordinated': coordinated_legs}
+    if special_legs:
+        leg_sets['special'] = special_legs
 
-    for combo in rear_combos:
-        count_1 = np.count_nonzero(rear_gait_style_vector_1 == combo)
-        count_2 = np.count_nonzero(rear_gait_style_vector_2 == combo)
-        diff = np.abs(count_1-count_2)
-        num_differences += diff
-    
-    difference_score = np.round(num_differences / (2 * len(times)) , 2)
-    return difference_score
+    sheet = stepTrackingSheet(files)
+    times = [upDownTimes(f, sheet) for f in files]
+    scatterLegTimes(times[0], times[1])
+    plotLegParameterComps(files, leg_sets)
+    plotGaitstyleComps(files, list(leg_sets))
 
-def plotGaitstyleComps(excel_file_1, excel_file_2):
-    
-    excel_files = [excel_file_1,excel_file_2]
-    
-    # set up figure: on left = lateral comparison; on right = rear comparison
-    f, (ax1,ax2) = plt.subplots(nrows=1, ncols=2, sharey=True, figsize=(8,4))
-    
-    ax1 = gaitFunctions.gaitStyleProportionsPlot(ax1, excel_files, 'lateral')
-    ax2 = gaitFunctions.gaitStyleProportionsPlot(ax2, excel_files, 'rear')
-    
-    xlims = [-0.5, 1.5]
-    ax1.set_xlim(xlims)
-    ax2.set_xlim(xlims)
-    
-    difference_score = gaitDifferenceScore(excel_file_1, excel_file_2)
-    report = '\n Gait style difference score = ' + str(difference_score) + '\n'
-    print(report)
-    plt.suptitle(report)
-    plt.tight_layout()
-    plt.show()
-    
+#### loading #################################################################
 
-def plotLegParameterComps(excel_file_1, excel_file_2):
-    
-    step_timing_1 = pd.read_excel(excel_file_1, sheet_name = 'step_timing', index_col=None)
-    step_timing_2 = pd.read_excel(excel_file_2, sheet_name = 'step_timing', index_col=None)
-    
-    # lateral_legs = gaitFunctions.get_leg_combos()[0]['lateral']
-    # rear_legs = gaitFunctions.get_leg_combos()[0]['rear']
-    
-    parameters = ['stance','swing','gait','duty']
-    leg_sets = ['lateral','rear']
+def stepTrackingSheet(files):
+    ''' the steptracking sheet to compare (asks if both files have more than one) '''
+    sheets = [set(s for s in pd.ExcelFile(f).sheet_names if s.startswith('steptracking')) for f in files]
+    common = sorted(sheets[0] & sheets[1])
+    if not common:
+        sys.exit('These files have no steptracking sheet with the same name: ' +
+                 ', '.join(sorted(sheets[0])) + ' vs. ' + ', '.join(sorted(sheets[1])))
+    if len(common) == 1:
+        return common[0]
+    print('Which bout?')
+    return gaitFunctions.selectOneFromList(common)
 
-    f,axes = plt.subplots(nrows=2, ncols=4, figsize=(12,6) )
-    
-    a = 0.4 # scatter alpha 0.5
-    sc = 'slategray' # scatter color 'slategray'
-    sz = 10 # scatter size 20
-    ji = 0.02 # jitter 0.02
+def upDownTimes(excel_file, sheet):
+    ''' {leg: {'d': array of down times, 'u': array of up times}} '''
+    mov_data, _ = gaitFunctions.loadUpDownData(excel_file, sheet)
+    up_down_times, _ = gaitFunctions.getUpDownTimes(mov_data)
+    return {leg: {k: np.array(v.get(k, []), dtype=float) for k in ['d', 'u']} for leg, v in up_down_times.items()}
 
-    fs = 18
-    
-    for l, leg_set in enumerate(leg_sets):
-        for p, parameter in enumerate(parameters):
-            current_ax = axes[l,p]
-            legs = gaitFunctions.get_leg_combos()[0][leg_set]
-            
-            data_1 = step_timing_1[step_timing_1['legID'].isin(legs)][parameter].values
-            data_2 = step_timing_2[step_timing_2['legID'].isin(legs)][parameter].values
-            
-            # boxplot with wobbly points
-            bp = current_ax.boxplot([data_1,data_2], patch_artist=True, showfliers=False)
-            bp = gaitFunctions.formatBoxPlots(bp, ['tab:blue'], ['white'], ['lightsteelblue'])
-            
-            # scatter the points
-            scatter_1 = np.random.normal(1, ji, size=len(data_1))
-            scatter_2 = np.random.normal(2, ji, size=len(data_2))
-            current_ax.scatter(scatter_1, data_1, s=sz, c=sc, alpha = a)
-            current_ax.scatter(scatter_2, data_2, s=sz, c=sc, alpha = a)
-            
-            # add titles
-            if l == 0:
-                current_ax.set_title(parameter,fontsize=fs)
-                
-            if p == 0:
-                current_ax.set_ylabel(leg_set,fontsize=fs)
+#### 1. event times ##########################################################
 
-            current_ax.set_xticks([1,2], labels = ['round1', 'round2'])
-    
-    plt.tight_layout()
-    plt.show()
+def matchingPoints(vec1, vec2):
+    '''
+    pair up events: each event of the shorter vector with the closest event of the
+    other one. Returned in the same order as given (vec1's events, vec2's events).
+    '''
+    vec1, vec2 = np.asarray(vec1, dtype=float), np.asarray(vec2, dtype=float)
+    if len(vec1) == 0 or len(vec2) == 0:
+        return np.array([]), np.array([])
+    if len(vec1) <= len(vec2):
+        return vec1, np.array([vec2[np.argmin(np.abs(vec2 - t))] for t in vec1])
+    return np.array([vec1[np.argmin(np.abs(vec1 - t))] for t in vec2]), vec2
 
-def scatterLegTimes(data1, data2):
-    
-    f = plt.figure(figsize=(8,8))
-    ax = f.add_axes([0.1,0.1,0.8,0.8])
-    
-    legs = np.unique(np.array([x.split('_')[0] for x in data1.keys()]))    
-    plot_colors = gaitFunctions.get_plot_colors(len(legs), 'tab')
-    leg_colors = dict(zip(legs,plot_colors))
-    markersize=80
+def correlation(a, b):
+    ''' Pearson r, or nan with fewer than 3 pairs (or no variation) '''
+    if len(a) < 3 or np.std(a) == 0 or np.std(b) == 0:
+        return np.nan
+    return pearsonr(a, b)[0]
 
-    for leg in legs:
-        
-        ups_1 = np.array([float(x) for x in data1[leg + '_up'].split()])
-        downs_1 = np.array([float(x) for x in data1[leg + '_down'].split()])
-        
-        ups_2 = np.array([float(x) for x in data2[leg + '_up'].split()])
-        downs_2 = np.array([float(x) for x in data2[leg + '_down'].split()])
-        
-        u1,u2 = getMatchingPoints(ups_1, ups_2)
-        d1,d2 = getMatchingPoints(downs_1, downs_2)
-        
-        rup = np.round(pearsonr(u1,u2)[0],4)
-        rdown = np.round(pearsonr(d1,d2)[0],4)
-        lab = leg + ' - d: ' + str(rdown) + '; u: ' + str(rup)
-
-        
-        ax.scatter(u1,u2,s=markersize,facecolors='none',edgecolors=leg_colors[leg])
-        ax.scatter(d1,d2,s=markersize,facecolors=leg_colors[leg],edgecolors=leg_colors[leg],label=lab)
-    
+def scatterLegTimes(times_1, times_2):
+    legs = gaitFunctions.orderLR([leg for leg in times_1 if leg in times_2])
+    colors = plt.get_cmap('tab10')(np.arange(len(legs)) % 10)
+    f, ax = plt.subplots(figsize=(8, 8))
+    print('\nFoot down (d) and foot up (u) times, round 1 vs. round 2:')
+    print('  leg   r (d)   r (u)   mean |difference| (s)')
+    for leg, color in zip(legs, colors):
+        d1, d2 = matchingPoints(times_1[leg]['d'], times_2[leg]['d'])
+        u1, u2 = matchingPoints(times_1[leg]['u'], times_2[leg]['u'])
+        rd, ru = correlation(d1, d2), correlation(u1, u2)
+        difference = np.mean(np.abs(np.concatenate([d1 - d2, u1 - u2]))) if len(d1) + len(u1) else np.nan
+        print('  {:4s}  {:6.4f}  {:6.4f}   {:.3f}'.format(leg, rd, ru, difference))
+        ax.scatter(u1, u2, s=80, facecolors='none', edgecolors=color)
+        ax.scatter(d1, d2, s=80, facecolors=color, edgecolors=color,
+                   label='{}  d: {:.4f}  u: {:.4f}'.format(leg, rd, ru))
+    limits = [min(ax.get_xlim()[0], ax.get_ylim()[0]), max(ax.get_xlim()[1], ax.get_ylim()[1])]
+    ax.plot(limits, limits, ':', color='gray', zorder=0)
     ax.set_xlabel('Time (sec): round 1')
     ax.set_ylabel('Time (sec): round 2')
-    ax.legend()
+    ax.set_title('filled = foot down, open = foot up; r for each leg')
+    ax.legend(fontsize=9)
     plt.show()
-    
 
-def getMatchingPoints(vec1,vec2):
+#### 2. step parameters ######################################################
+
+def plotLegParameterComps(files, leg_sets):
+    step_timing = [gaitFunctions.loadStepData('', f) for f in files]
+    if any(s is None for s in step_timing):
+        print('Run analyzeSteps.py on both clips to compare step parameters')
+        return
+    f, axes = plt.subplots(nrows=len(leg_sets), ncols=len(PARAMETERS), figsize=(12, 3 * len(leg_sets)),
+                           squeeze=False)
+    for row, (leg_set, legs) in enumerate(leg_sets.items()):
+        for col, parameter in enumerate(PARAMETERS):
+            ax = axes[row, col]
+            data = [s[s['legID'].isin(legs)][parameter].dropna().values for s in step_timing]
+            bp = ax.boxplot(data, patch_artist=True, showfliers=False)
+            gaitFunctions.formatBoxPlots(bp, ['tab:blue'], ['white'], ['lightsteelblue'])
+            for k, values in enumerate(data):
+                ax.scatter(np.random.normal(k + 1, 0.02, size=len(values)), values, s=10, c='slategray', alpha=0.4)
+            if row == 0:
+                ax.set_title(parameter, fontsize=18)
+            if col == 0:
+                ax.set_ylabel(leg_set + ' legs', fontsize=14)
+            ax.set_xticks([1, 2], labels=['round 1', 'round 2'])
+    plt.tight_layout()
+    plt.show()
+
+#### 3. gait styles ##########################################################
+
+def gaitAgreement(files, leg_set):
     '''
-    for each point in SHORTER vector
-        find closest point in LONGER fector
-
-    Parameters
-    ----------
-    vec1 : numpy array
-        1-dimensional array of numbers.
-    vec2 : numpy array
-        1-dimensional array of numbers.
-
-    Returns
-    -------
-    shortvec : numpy array
-        1-dimensional array of numbers.
-    matchingvec : numpy array
-        1-dimensional array of numbers, same length as shortvec
-
+    (difference score, % agreement) for the gait styles of a leg set:
+    difference score = sum over gait styles of |frames in round 1 - frames in round 2|
+    divided by 2 x the number of frames (0 = same proportions, 1 = completely different);
+    % agreement = % of frames (with data in both) that have the same gait style
     '''
-    
-    if len(vec1) >= len(vec2):
-        longvec = vec1
-        shortvec = vec2
+    gaits = [gaitFunctions.loadGaitData('', f) for f in files]
+    if any(g is None for g in gaits):
+        return np.nan, np.nan
+    column = leg_set + '_icps'
+    styles = [g[column].fillna('no data').astype(str).values for g in gaits]
+    n = min(len(styles[0]), len(styles[1]))
+    a, b = styles[0][:n], styles[1][:n]
+    both = (a != 'no data') & (b != 'no data')
+    a, b = a[both], b[both]
+    if len(a) == 0:
+        return np.nan, np.nan
+    difference = sum(abs(np.count_nonzero(a == s) - np.count_nonzero(b == s)) for s in set(a) | set(b))
+    return np.round(difference / (2 * len(a)), 2), np.round(np.mean(a == b) * 100, 1)
+
+def plotGaitstyleComps(files, leg_sets):
+    f, axes = plt.subplots(nrows=1, ncols=len(leg_sets), sharey=True, figsize=(5 * len(leg_sets), 4), squeeze=False)
+    report = []
+    for ax, leg_set in zip(axes[0], leg_sets):
+        gaitFunctions.icpPercentagesPlot(ax, files, leg_set)
+        ax.set_xlim([-0.5, 1.5])
+        ax.set_xticks([0, 1], ['round 1', 'round 2'])
+        score, agree = gaitAgreement(files, leg_set)
+        report.append('{} legs: difference score {}, {}% of frames agree'.format(leg_set, score, agree))
+    print('\n' + '\n'.join(report) + '\n')
+    plt.suptitle('\n'.join(report), fontsize=10)
+    plt.tight_layout()
+    plt.show()
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2:
+        main(sys.argv[1], sys.argv[2])
     else:
-        longvec = vec2
-        shortvec = vec1
-    
-    matching_points = []
-    for point in shortvec:
-        matching_points.append(longvec[np.argmin(np.abs(longvec-point))])
-        
-    matchingvec = np.array(matching_points)
-    
-    return shortvec, matchingvec
-
-def getSameSize(veclist):
-    
-    vec1, vec2 = veclist
-    
-    if len(vec1) == len(vec2):
-        A = vec1
-        B = vec2
-    elif len(vec2) > len(vec1):
-        A = vec1
-        B = vec2[:len(vec1)]
-    elif len(vec1) > len(vec2):
-        A = vec1[:len(vec2)]
-        B = vec2
-        
-    return A,B
-
-def minDiffVectors(vec1, vec2):
-    
-    lowest_diff = 100
-    minDiffVecs = []
-    
-    comps = [[vec1,vec2], # no offiset
-             [vec1[1:],vec2], # shift vec1 to the right
-             [vec1, vec2[1:]] # shift vec2 to the right
-             ]
-     
-    for comp in comps:
-        A,B = getSameSize(comp)
-        mean_diff = np.abs(np.mean(A - B))
-        if mean_diff < lowest_diff:
-            lowest_diff = mean_diff
-            minDiffVecs = [A,B]
-    
-    return minDiffVecs
-    
-if __name__== "__main__":
-
-    main()
+        main()

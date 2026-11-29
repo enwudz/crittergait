@@ -1,40 +1,54 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+'''
+Functions shared by the tracking and analysis scripts.
+
+    video clips and their excel files     getVideoData, checkForExcel, getFrameTimes ...
+    clip identity, species and legs       getSpecies, getLegLists, getLegNames, getLegCombos ...
+    coordination patterns (ICPs)          coordinatedSwingPatterns, specialSwingPatterns, getICPs ...
+    files and menus                       selectFile, selectOneFromList, moveFile ...
+    path tracking                         smoothFiltfilt, zeroRuns, oneRuns, changeInBearing ...
+    loading sheets from a clip's excel    loadPathStats, loadTrackedPath, loadUpDownData,
+                                          loadStepData, loadGaitData, loadIdentityInfo
+    steps                                 getUpDownTimes, getStepSummary, getGaits, fillLegMatrix ...
+    plots (plotClip, compareGroups)       plotTrack, plotLegSet, plotGaits, stepParameterPlot ...
+    coordination consistency              coordinationComboConsistency ...
+    stats and box plots                   formatBoxPlots, statsFromBoxData, pairwiseStats
+'''
+
+import os
+import sys
+import glob
+import cv2
+import numpy as np
+import pandas as pd
+import scipy.signal
+from scipy import stats
+import matplotlib as mpl
 import matplotlib.pyplot as plt
 import matplotlib.path as mpath
-import matplotlib.patches as patches
-import matplotlib as mpl
-import matplotlib.colors as mc
-import colorsys
-import pandas as pd
-import numpy as np
-import os
-import glob
-import shutil
-import sys
-import cv2
-from scipy.stats import sem
-from scipy import stats
-import re
-import scipy.signal
 import seaborn as sns
-from matplotlib.collections import PathCollection
-import random
 import plotStyles
+
+def fileStem(file_name):
+    ''' file name without its extension: 'folder/clip_1.5-3.mp4' -> 'folder/clip_1.5-3' '''
+    return os.path.splitext(file_name)[0]
 
 #### video parameters and files associated with a video clip
 
 def getVideoData(movie_file, printOut = True):
     # used by timeStamper
     if len(glob.glob(movie_file)) == 0:
-        exit('Cannot find ' + movie_file)
+        sys.exit('Cannot find ' + movie_file)
     else:
         vid = cv2.VideoCapture(movie_file)
         vid_width  = int(vid.get(3))
         vid_height = int(vid.get(4))
-        vid_fps = int(np.round(vid.get(5)))
+        actual_fps = vid.get(5)
+        vid_fps = int(np.round(actual_fps))
         vid_frames = int(vid.get(7))
         vid.release()
-        vid_length = np.around(vid_frames / vid_fps, decimals = 2)
+        vid_length = np.around(vid_frames / actual_fps, decimals = 2)
     if printOut == True:
         printString = 'width: ' + str(vid_width)
         printString += ', height: ' + str(vid_height)
@@ -46,14 +60,8 @@ def getVideoData(movie_file, printOut = True):
 
 def checkForExcel(movie_file):
     # changed name from check_for_excel
-    file_stem = movie_file.split('.')[0]
-    excel_filename = file_stem + '.xlsx'
-    glob_list = glob.glob(excel_filename)
-    if len(glob_list) > 0:
-        excel_file_exists = True
-    else:
-        excel_file_exists = False
-    return excel_file_exists, excel_filename
+    excel_filename = fileStem(movie_file) + '.xlsx'
+    return os.path.exists(excel_filename), excel_filename
 
 def displayFrame(frame):
     # show the frame
@@ -73,7 +81,7 @@ def getFirstLastFrames(movie_file):
     the last frame is found by jumping to near the end of the movie (fast),
     then reading forward to the last frame that can be read
     '''
-    filestem = movie_file.split('.')[0]
+    filestem = fileStem(movie_file)
 
     first_frame_file = filestem + '_first.png'
     last_frame_file = filestem + '_last.png'
@@ -107,62 +115,29 @@ def getFirstLastFrames(movie_file):
 
     return first_frame, last_frame
 
-def saveFirstLastFrames(movie_file, first_frame, last_frame):
-    cv2.imwrite(movie_file.split('.')[0] + '_first.png', first_frame, [cv2.IMWRITE_PNG_COMPRESSION, 0])
-    cv2.imwrite(movie_file.split('.')[0] + '_last.png', last_frame, [cv2.IMWRITE_PNG_COMPRESSION, 0])
-
 def getFrameTimes(movie_file):
-    needFrames = False
-    # see if we can get the frame times from the excel file associated with this movie
+    '''
+    time (seconds) of each frame of a movie: from the pathtracking sheet of its excel file,
+    or by reading through the movie (frame number / fps, as in splitMovie), and then
+    saved in a pathtracking sheet if the excel file exists
+    '''
     excel_file_exists, excel_filename = checkForExcel(movie_file)
-    if excel_file_exists:
-        # see if we can read the data in the pathtracking sheet
-        try:
-            pathtracking_df = pd.read_excel(excel_filename, sheet_name='pathtracking', index_col=None)
-        except:
-            needFrames = True
-            
-        try:
-            frame_times = pathtracking_df['times'].values
-        except:
-            needFrames = True          
-    else:
-        needFrames = True
-    
-    # if needFrames is True, we need to run through the video, get the frames,
-    # and save themn to the pathtracking sheet
-    
-    if needFrames:
-        pathtracking_d = {}
-        vid = cv2.VideoCapture(movie_file)
-        fps = vid.get(5)
-        frame_times = []
-        frame_number = 0
-        print('Getting frame times for ' + movie_file)
-        while vid.isOpened():
-            
-            ret, frame = vid.read()
-            
-            if ret != True:  # no frame!
-                print('... video end!')
-                break
-            
-            frame_number += 1
-            frameTime = round(float(frame_number)/fps,4)
-            frame_times.append(frameTime)
-            
-        frame_times = np.array(frame_times)
-        pathtracking_d['times'] = frame_times
+    pathtracking_df = readSheet(excel_filename, 'pathtracking') if excel_file_exists else None
+    if pathtracking_df is not None and 'times' in pathtracking_df.columns:
+        return pathtracking_df['times'].values
 
-        pathtracking_df = pd.DataFrame(pathtracking_d)
-        
-        with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
-            pathtracking_df.to_excel(writer, index=False, sheet_name='pathtracking')
-    
-    else:
-        # if needFrames is False, we can get the frames from the pathtracking_df
-        frame_times = pathtracking_df['times'].values
-    
+    print('Getting frame times for ' + movie_file)
+    vid = cv2.VideoCapture(movie_file)
+    fps = vid.get(cv2.CAP_PROP_FPS)
+    frame_times = []
+    while vid.grab():  # grab without decoding: just counting frames
+        frame_times.append(round((len(frame_times) + 1) / fps, 4))
+    vid.release()
+    frame_times = np.array(frame_times)
+
+    if excel_file_exists:
+        with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+            pd.DataFrame({'times': frame_times}).to_excel(writer, index=False, sheet_name='pathtracking')
     return frame_times
 
 def superImposedFirstLast(movie_file):
@@ -172,11 +147,6 @@ def superImposedFirstLast(movie_file):
     return combined_frame
 
 ### identity parameters for individual clip
-
-def individualFromClipname(clipname):
-    res = re.findall(r"[abcdefghijklmnopqrstuvwxyz_]+", clipname)[0]
-    individual = clipname.split(res)[0]
-    return individual
 
 def identityPrintOrder():
     # changed from identity_print_order
@@ -191,24 +161,14 @@ def getSpecies(movie_file):
    returns: species = the best guess for what species is shown in the movie file
    '''
    excel_file_exists, excel_filename = checkForExcel(movie_file)
-   if excel_file_exists:
-      
-      # extract the info from the identity sheet
-      try:
-         df = pd.read_excel(excel_filename, sheet_name='identity', index_col=None)
-         info = dict(zip(df['Parameter'].values, df['Value'].values))
-      except:
-         exit('No identities sheet in ' + excel_filename)
-
-      if 'species' in info.keys():
-         species = info['species']
-      else:
-         exit('No species info in ' + excel_filename)
-
-   else:
-      exit('No excel file for ' + movie_file + ', need to track and record steps!')
-   
-   return species
+   if not excel_file_exists:
+      sys.exit('No excel file for ' + movie_file + ', need to track and record steps!')
+   info = loadIdentityInfo(movie_file, excel_filename)
+   if info is None:
+      sys.exit('No identity sheet in ' + excel_filename)
+   if 'species' not in info:
+      sys.exit('No species info in ' + excel_filename)
+   return info['species']
 
 ### leg characteristics for particular video clips or species
 
@@ -507,49 +467,9 @@ def getICPgroup(numfeet):
     elif numfeet == 8:
         return 'octopod'
     else:
-        exit('I do not know what kind of animal this is')
+        sys.exit('I do not know what kind of animal this is')
 
 ### system and file management
-
-def printFiles(files):
-    print('Available files ... \n')
-    for i,file in enumerate(files):
-        print(str(i+1) + ': ' + file)
-
-def makeSelection():
-    print('\nSelect one number, OR ...')
-    print('   a range of numbers (e.g. 4-7), OR ...')
-    print('   a number to start analysis, and do the rest (e.g. 5-), OR ...')
-    print('   a list of numbers (e.g. 4,7,8), OR ...')
-    print('   type "a" to do all')
-    entry = input('\nInput your selection here: ')
-    return entry.rstrip()
-
-def getSelectedFiles(selection, files):
-    selection = selection.replace(' ','') # remove spaces
-
-    if selection.lower() == 'a':
-        selected_files = files
-    
-    elif '-' in selection:
-        boundaries = selection.split('-')
-        start = int(boundaries[0])-1
-        if len(boundaries[1]) > 0:  
-            end = int(boundaries[1])
-            selected_files = files[start:end]
-        else:
-            selected_files = files[start:]
-        
-    elif ',' in selection:
-        numbers = [int(x) for x in selection.split(',')]
-        indices = [x-1 for x in numbers]
-        selected_files = [files[x] for x in indices]
-        
-    else:
-        index = int(selection)-1
-        selected_files = [files[index]]
-        
-    return selected_files
 
 def moveFile(fname,destination_directory):
     
@@ -567,15 +487,9 @@ def moveFile(fname,destination_directory):
     try:
         Path(currpath).rename(newpath)
         print('Moved ' + fname + ' to ' + destination_directory)
-    except:
-        print('\nCould not move ' + fname + ' to ' + destination_directory)
+    except OSError as problem:
+        print('\nCould not move ' + fname + ' to ' + destination_directory + ' (' + str(problem) + ')')
         print('You may want to move it on your own\n')
-
-def listDirectories():
-    # list all directories in current working directory
-    dirs = next(os.walk(os.getcwd()))[1]
-    dirs = sorted([d for d in dirs if d.startswith('_') == False and d.startswith('.') == False])
-    return dirs
 
 def getFileList(filetypes = ['mov','mp4']):
     # filetypes is a list of extensions
@@ -606,90 +520,43 @@ def selectFile(filetypes = ['mov','mp4']):
 def selectOneFromList(li):
     '''
     input:  li = a list
-        display list and prompt for user selection
-    return: selected_file = a file selected from list
+        display list and prompt for user selection (asks again after a typing mistake)
+    return: the item selected
     '''
     print('\nChoose from this list : ')
-    i = 1
-    
-    for thing in li:
-        print(str(i) + ': ' + thing)
-        i += 1
-    entry = input('\nWhich ONE would you like? ')
-
-    try:
-        choice = int(entry)
-    except:
-        print('==> ' + choice + ' is not a valid selection!')
-        print(' ... defaulting to first item ... ')
-        choice = 1
-    
-    if choice > len(li):
-        print('==> ' +  str(choice) + ' is invalid for list of ' + str(len(li)) + ' items!')
-        print(' ... defaulting to first item ... ')
-        ind = 0
-    else:
-        ind = choice - 1
-    
-    print('\nYou chose ' + li[ind] + '\n')
-    return li[ind]
+    for i, thing in enumerate(li):
+        print(str(i + 1) + ': ' + str(thing))
+    while True:
+        entry = input('\nWhich ONE would you like? ').strip()
+        if entry.isdigit() and 1 <= int(entry) <= len(li):
+            choice = li[int(entry) - 1]
+            print('\nYou chose ' + str(choice) + '\n')
+            return choice
+        print('==> "' + entry + '" is not a number from 1 to ' + str(len(li)) + ', try again')
 
 def selectMultipleFromList(li):
     '''
     input: li = a list
         show items in list
-        prompt user to select a single item or multiple items or all
-    
+        prompt user to select one item, several (separated by commas), or all
+        (asks again after a typing mistake)
     return: a list of items selected
     '''
     print('\nChoose from this list (separate by commas if multiple choices): ')
-    i = 1
-    for thing in li:
-        print(str(i) + ': ' + thing)
-        i += 1
-    print(str(i) + ': select ALL')
-
-    entry = input('\nWhich number(s) do you want? ')
-
-    if ',' in entry:  # multiple choices selected
-
-        indices = [int(x) - 1 for x in entry.split(',')]
-        choices = [li[ind] for ind in indices]
-
-        print('You chose: ' + ' and '.join(choices))
-
-        return choices
-
-    else:
-        choice = int(entry)
-        if choice <= len(li):
-            ind = choice - 1
-            print('\nYou chose ' + li[ind] + '\n')
-            return [li[ind]]
-        else:
-            print('\nYou chose them all\n')
-            return li
-
-def selectToEnd(li):
-    '''
-    input: li = a list
-        show items in list
-        prompt user to select a single item to start a sublist
-    
-    return: a list of items from selected item to end of list
-    '''
-    print()
-    for i, x in enumerate(li):
-        print(str(i+1) + ': ' + x)
-    selection = int(input('\nSelect a file to START with: '))
-    ind = selection-1
-    print('\nOK we will process the following files: ')
-    selected_portion = li[ind:]
-    selection_index = selection
-    for x in selected_portion:
-        print('   ' + str(selection_index) + ': ' +  x)
-        selection_index += 1
-    return selected_portion
+    for i, thing in enumerate(li):
+        print(str(i + 1) + ': ' + str(thing))
+    print(str(len(li) + 1) + ': select ALL')
+    while True:
+        entry = input('\nWhich number(s) do you want? ').strip()
+        numbers = [x.strip() for x in entry.split(',') if x.strip()]
+        if numbers and all(x.isdigit() and 1 <= int(x) <= len(li) + 1 for x in numbers):
+            if str(len(li) + 1) in numbers:
+                print('\nYou chose them all\n')
+                return list(li)
+            choices = [li[int(x) - 1] for x in numbers]
+            print('You chose: ' + ' and '.join(str(c) for c in choices))
+            return choices
+        print('==> "' + entry + '" is not one or more numbers from 1 to ' + str(len(li) + 1) + ', try again')
 
 ### doing things to vectors of data
 
@@ -710,18 +577,12 @@ def addNoise(vec, fuzziness):
     return noisyvec
 
 def omitNan(arr):
-    arr = arr[np.logical_not(np.isnan(arr))]
-    return arr
+    arr = np.asarray(arr, dtype=float)
+    return arr[~np.isnan(arr)]
 
 def replaceNanNone(arr):
-    newarr = np.empty(len(arr), dtype=object)
-    for i, val in enumerate(arr):
-        try:
-            np.isnan(val)
-            newarr[i] = ''
-        except:
-            newarr[i] = val
-    return newarr
+    ''' text values as they are; missing values (nan, None) as '' '''
+    return np.array([val if isinstance(val, str) else '' for val in arr], dtype=object)
 
 ### Tracking
 
@@ -820,7 +681,7 @@ def labelTimes(frametimes, labeltimes, buffer):
                             break
                             
                     # look in frames BEFORE this one (i.e. before frame i)
-                    elif frametimes[i - (j+1)] in labeltimes:
+                    elif i - (j+1) >= 0 and frametimes[i - (j+1)] in labeltimes:
                         # print('saw it awhile ago', j)
                         alpha_val = rev_buffervals[j]
                         if alpha_val > current_alpha:
@@ -883,13 +744,20 @@ def need_tracking():
     print('\n ==> Need to run autoTracker.py before analyzing the path!\n')
 
 def loadPathStats(movie_file):
-    excel_file = movie_file.split('.')[0] + '.xlsx'
+    ''' {parameter: value} from the path_stats sheet, or {} if there is none '''
+    df = readSheet(fileStem(movie_file) + '.xlsx', 'path_stats')
+    if df is None or 'path parameter' not in df.columns:
+        return {}
+    return dict(zip(df['path parameter'].values, df['value'].values))
+
+def readSheet(excel_file, sheet):
+    ''' a sheet of an excel file as a dataframe, or None if the file or the sheet is not there '''
+    if not os.path.exists(excel_file):
+        return None
     try:
-        pdf = pd.read_excel(excel_file, sheet_name='path_stats', index_col=None)
-        path_stats_dict = dict(zip(pdf['path parameter'].values, pdf['value'].values))
-    except:
-        path_stats_dict = {}
-    return path_stats_dict
+        return pd.read_excel(excel_file, sheet_name=sheet, index_col=None)
+    except ValueError:  # no sheet with that name
+        return None
 
 def loadUpDownData(excel_file, sheet = 'steptracking'):
     '''
@@ -909,32 +777,17 @@ def loadUpDownData(excel_file, sheet = 'steptracking'):
         fine name of excel spreadsheet associated with movie_file.
 
     '''
-    file_stem = excel_file.split('.xlsx')[0]
-    excel_file_exists, excel_filename = checkForExcel(file_stem) 
-    
-    if excel_file_exists:
-        
-        try:
-            df = pd.read_excel(excel_filename, sheet_name=sheet, index_col=None)
-        except:
-            needFrameStepper()
-        
-        try:
-            mov_data = dict(zip(df['leg_state'].values, df['times'].values))
-        except:
-            needFrameStepper()
-
-        num_feet = getNumFeet('junk', excel_filename)
-
-        if len(mov_data) < 2 * num_feet:
-            sys.exit('Need to finish tracking all legs with frameStepper.py! \n')
-    else:
-        import initializeClip
-        try:
-            initializeClip.main(file_stem + '.mov')
-        except:
-            initializeClip.main(file_stem + '.mp4')
+    excel_filename = fileStem(excel_file) + '.xlsx'
+    df = readSheet(excel_filename, sheet)
+    if df is None or 'leg_state' not in df.columns:
         needFrameStepper()
+    # times as text ("0.045 0.5 ..."): a single time can come back from excel as a number
+    mov_data = {leg_state: ('' if pd.isna(times) else str(times))
+                for leg_state, times in zip(df['leg_state'].values, df['times'].values)}
+
+    num_feet = getNumFeet('junk', excel_filename)
+    if len(mov_data) < 2 * num_feet:
+        sys.exit('Need to finish tracking all legs with frameStepper.py! \n')
     return mov_data, excel_filename
 
 
@@ -954,19 +807,10 @@ def loadGaitData(movie_file, excel_filename = ''):
 
     '''
     if len(excel_filename) == 0:
-        excel_file_exists, excel_filename = checkForExcel(movie_file)
-    else:
-        excel_file_exists = True
-    
-    if excel_file_exists:
-        try:
-            gait_df = pd.read_excel(excel_filename, sheet_name='gait_styles', index_col=None)
-        except:
-            # if no, report
-            print(' ... no gait_styles available in ' + excel_filename + '\n'
-                     ' ... be sure to run frameStepper.py and analyzePath.py ... ')
-            return None
-
+        excel_filename = fileStem(movie_file) + '.xlsx'
+    gait_df = readSheet(excel_filename, 'gait_styles')
+    if gait_df is None:
+        print(' ... no gait_styles in ' + excel_filename + ': run frameStepper.py, then analyzeSteps.py')
     return gait_df
 
 def loadStepData(movie_file, excel_filename = ''):
@@ -983,18 +827,10 @@ def loadStepData(movie_file, excel_filename = ''):
 
     '''
     if len(excel_filename) == 0:
-        excel_file_exists, excel_filename = checkForExcel(movie_file)
-    else:
-        excel_file_exists = True
-    
-    if excel_file_exists:
-        try:
-            step_df = pd.read_excel(excel_filename, sheet_name='step_timing', index_col=None)
-        except:
-            # if no, prompt to run analyzeSteps.py, and return None
-            print(' ... no step timing data yet, need to run analyzeSteps.py ... ')
-            return None
-    
+        excel_filename = fileStem(movie_file) + '.xlsx'
+    step_df = readSheet(excel_filename, 'step_timing')
+    if step_df is None:
+        print(' ... no step timing data yet, need to run analyzeSteps.py ... ')
     return step_df
 
 def loadTrackedPath(movie_file):
@@ -1015,16 +851,11 @@ def loadTrackedPath(movie_file):
         file name of excel file associated with the movie
 
     '''
-    excel_file_exists, excel_filename = checkForExcel(movie_file)
-    
-    if excel_file_exists:
-    
-        # load the tracked data from autoTracker
-        tracked_df = pd.read_excel(excel_filename, sheet_name = 'pathtracking')
-        if 'xcoords' not in tracked_df.columns:
-            need_tracking()
-            return None, None 
-        
+    excel_filename = fileStem(movie_file) + '.xlsx'
+    tracked_df = readSheet(excel_filename, 'pathtracking')
+    if tracked_df is None or 'xcoords' not in tracked_df.columns:
+        need_tracking()
+        return None, None
     return tracked_df, excel_filename
 
 def loadIdentityInfo(movie_file, excel_file = ''):
@@ -1046,17 +877,12 @@ def loadIdentityInfo(movie_file, excel_file = ''):
     '''
     
     if len(excel_file) == 0:
-        excel_file_exists, excel_file = checkForExcel(movie_file)
-
-    # check if data in the identity sheet
-    try:
-        identity_df = pd.read_excel(excel_file, sheet_name='identity', index_col=None)
-        identity_info = dict(zip(identity_df['Parameter'].values, identity_df['Value'].values))
-    except:
+        excel_file = fileStem(movie_file) + '.xlsx'
+    identity_df = readSheet(excel_file, 'identity')
+    if identity_df is None or 'Parameter' not in identity_df.columns:
         print('No data in identity sheet for ' + excel_file)
-        identity_info = None
-        
-    return identity_info
+        return None
+    return dict(zip(identity_df['Parameter'].values, identity_df['Value'].values))
 
 def fillLastBit(vec,startval,endval,numtofill):
     increment = (endval - startval) / numtofill
@@ -1154,13 +980,7 @@ def plotTrack(ax, ax_colorbar, movie_file, tracked_df, addStopsTurns = True):
     
         turn_directions = np.zeros(len(turn_bouts))
         for i, idx in enumerate(turn_indices):
-            try:
-                turn_directions[i] = np.mean(tracked_df.filtered_bearings.values[idx:idx+5])
-                # print('getting average direction') # testing OK
-                # print(tracked_df.filtered_bearings.values[idx:idx+5]) # testing OK
-            except:
-                turn_directions[i] = tracked_df.filtered_bearings.values[idx]
-                # print('just getting first bearing') # testing OK
+            turn_directions[i] = np.mean(tracked_df.filtered_bearings.values[idx:idx+5])
     
         # plot turns
         # print(turn_directions) # testing OK
@@ -1227,7 +1047,7 @@ def getNumFeet(movie_file, excel_file = ''):
     # Get the number of feet from the excel file    
     if len(excel_file) == 0:
         # load identity info
-        identity_info = loadIdentityInfo(movie_file)
+        identity_info = loadIdentityInfo(movie_file) or {}
         if 'num_legs' in identity_info.keys():
             num_feet = int(identity_info['num_legs'])
         else:
@@ -1239,7 +1059,9 @@ def getNumFeet(movie_file, excel_file = ''):
                 # assume 8
                 num_feet = 8
     else:
-        identity_info = loadIdentityInfo('', excel_file)
+        identity_info = loadIdentityInfo('', excel_file) or {}
+        if 'num_legs' not in identity_info:
+            sys.exit('No num_legs in the identity sheet of ' + excel_file)
         num_feet = int(identity_info['num_legs'])
         
     # print(num_feet,'feet on this critter')
@@ -1272,8 +1094,8 @@ def getUpDownTimes(mov_data):
         leg,state = leg_state.split('_')
         if leg not in up_down_times.keys():
             up_down_times[leg] = {}
-        times = [float(x) for x in mov_data[leg_state].split()]
-        if max(times) > latest_event:
+        times = [float(x) for x in str(mov_data[leg_state]).split()]
+        if times and max(times) > latest_event:
             latest_event = max(times)
         if state == 'down':
             up_down_times[leg]['d'] = times
@@ -1345,82 +1167,12 @@ def getIntervals(list1, list2, dec_round=3):
 
     return np.round(np.array(intervals), dec_round)
 
-def saveFrames(frame_folder, movie_file, starttimes = [], endtimes = [], 
-               add_timestamp = True, framefiles_astimes = True):
-    
-    # check to see if frames folder exists; if not, make a folder
-    flist = glob.glob(frame_folder)
-
-    if len(flist) == 1:
-        print(' ... frames already saved for ' + movie_file + '\n')
-        return frame_folder
-
-    print('Saving frames for ' + movie_file + ' . . . . ')
-    print('.... creating a directory =  ' + str(frame_folder))
-    os.mkdir(frame_folder)
-
-    font = cv2.FONT_HERSHEY_SCRIPT_COMPLEX
-
-    vid = cv2.VideoCapture(movie_file)
-    fps = vid.get(5)
-
-    print('.... saving frames!')
-
-    base_name = movie_file.split('.')[0]
-    
-    frame_number = 0
-    while (vid.isOpened()):
-        
-        ret, frame = vid.read()
-        if ret: # found a frame
-        
-            frame_number += 1
-            # Get frame time and save it in a variable
-            # frameTime = int(vid.get(cv2.CAP_PROP_POS_MSEC))
-            frameTime = round(float(frame_number)/fps,4)
-            
-            # here is where I can decide whether to save this frame
-            if len(starttimes) == 0 or numberWithinRanges(frameTime, starttimes, endtimes):
-            
-                if add_timestamp == True:
-          
-                    # put the time variable on the video frame
-                    frame = cv2.putText(frame, str(frameTime),
-                                        (100, 100),
-                                        font, 1,
-                                        (55, 55, 55),
-                                        4, cv2.LINE_8)
-    
-                # decide whether to save frame to file, with frameTime
-                if frameTime > 0: # cv2 sometimes(?) assigns the last frame of the movie to time 0            
-                    if framefiles_astimes:    
-                        file_name = base_name + '_' + str(int(frameTime*1000)).zfill(6) + '.png'
-                    else:
-                        file_name = base_name + '_' + str(int(frame_number)).zfill(6) + '.png'
-
-                    cv2.imwrite(os.path.join(frame_folder, file_name), frame)
-            
-        else: # no frame here
-            break
-    vid.release()
-    return frame_folder
-
 def numberWithinRanges(num, rangestarts, rangeends):
     # check to see if a number is within specified ranges
     for i, rangestart in enumerate(rangestarts):
         if num >= rangestart and num <= rangeends[i]:
             return True
     return False
-
-def qcLegDict(up_down_times):
-    # quality control for dictionary of up and down times for each leg 
-    for leg in up_down_times.keys():
-        downs = up_down_times[leg]['d']
-        ups = up_down_times[leg]['u']
-        problem = qcDownsUps(downs,ups)
-        if len(problem) > 0:
-            print('Problem for ' + leg)
-            print(problem)
 
 def qcDownsUps(downs, ups):
     # make sure ups and downs are alternating
@@ -1537,6 +1289,9 @@ def getGaits(movie_file, species):
     sheets = xl.sheet_names
     steptracking_sheets = sorted([x for x in sheets if 'steptracking' in x ])
     
+    if not steptracking_sheets:
+        sys.exit('No steptracking sheets in ' + excel_filename + ': run frameStepper.py first')
+
     ## initialize leg_matrix
     leg_matrix = []
     
@@ -1553,7 +1308,7 @@ def getGaits(movie_file, species):
             bout_end_time = 0
             mov_data, excel_filename = loadUpDownData(excel_filename, steptracking_sheet)
             for leg in mov_data.keys():
-                vals = np.array([float(x) for x in mov_data[leg].split()])
+                vals = np.array([float(x) for x in str(mov_data[leg]).split()])
                 if np.min(vals) < bout_start_time:
                     bout_start_time = np.min(vals)
                 if np.max(vals) > bout_end_time:
@@ -1669,6 +1424,12 @@ def upDownTimesToBinary(downs, ups, frame_times):
 
     # make an empty vector for this leg
     leg_vector = np.zeros(len(frame_times))
+    downs, ups = np.atleast_1d(downs), np.atleast_1d(ups)
+    if len(ups) == 0:      # never lifted: down (stance) the whole time
+        return leg_vector
+    if len(downs) == 0:    # lifted and never put down: up (swing) from then on
+        leg_vector[frame_times > ups[0]] = 1
+        return leg_vector
 
     # leg patterns can be dududu, ududu, dududud, ududud
     # swing data at beginning and end depends on whether d/u first or last
@@ -1706,8 +1467,7 @@ def upDownTimesToBinary(downs, ups, frame_times):
         # print('ududud ... go ahead and find swings')
         pass
     else:
-        print('data for this leg does not follow up-down pattern')
-        sys.exit()
+        sys.exit('data for this leg does not follow the up-down pattern (a down and an up at the same time?)')
 
     # convert each swing interval to 1's
     leg_vector = udsToOnes(ups, downs, leg_vector, frame_times)
@@ -1870,8 +1630,10 @@ def frameSwings(movie_file):
 
     '''
     
-    excel_file = movie_file.split('.')[0] + '.xlsx'
+    excel_file = fileStem(movie_file) + '.xlsx'
     gait_df = loadGaitData(movie_file, excel_file)
+    if gait_df is None:
+        return None, {}
     
     frametimes = gait_df['frametimes'].values
     frames_swinging = {k:[] for k in frametimes}    
@@ -2012,48 +1774,27 @@ def percentagesFromList(li):
     Returns
     -------
     dict_with_proportional_values : dictionary
-        keys = items in the input list
+        keys = items in the input list ('no data' left out, and given 0)
         values = percentage of input list that is each item.
-
     '''
-    dict_with_numerical_values = {}
-    dict_with_proportional_values = {}
-    
-    # remove 'no data' from list
-    li = [x for x in li if x != 'no data']
-    
-    # count the number of each item in the input list
-    for k in li:
-        if k in dict_with_numerical_values.keys():
-            dict_with_numerical_values[k] += 1
-        else:
-            dict_with_numerical_values[k] = 1
-    
-    # calculate proportions of each count
-    for k in dict_with_numerical_values.keys():
-        dict_with_proportional_values[k] = (dict_with_numerical_values[k] / len(li)) * 100
-    
-    dict_with_proportional_values['no data'] = 0
-    return dict_with_proportional_values
+    from collections import Counter
+    counts = Counter(x for x in li if x != 'no data')
+    total = sum(counts.values())
+    percentages = {k: v / total * 100 for k, v in counts.items()}
+    percentages['no data'] = 0
+    return percentages
 
 def getICPs(up_legs, swing_patterns):
-    icps = np.empty(len(up_legs), dtype='object')
-    for i, swings in enumerate(up_legs):
-        matched_frame = False
-        if swings == 'no data':
-            icps[i] = 'no data'
-        else:
-            for pattern in swing_patterns.keys():
-                if swings in swing_patterns[pattern] and matched_frame == False:
-                    for combo in swing_patterns[pattern]:
-                        if combo == swings:
-                            # print('match', swings, pattern, combo, swing_patterns[pattern]) # testingtesting
-                            icps[i] = pattern
-                            matched_frame = True
-            if matched_frame == False:
-                # print('no match for ', list(swings)) # testingtesting
-                icps[i] = 'unclassified'
-    return icps
+    '''
+    the coordination pattern (ICP) of each frame: the first pattern in swing_patterns
+    whose list of leg combinations contains the frame's swinging legs, or 'unclassified'
+    '''
+    lookup = {}
+    for pattern, combos in swing_patterns.items():
+        for combo in np.atleast_1d(np.array(combos, dtype=object)):
+            lookup.setdefault(combo, pattern)
+    lookup['no data'] = 'no data'
+    return np.array([lookup.get(swings, 'unclassified') for swings in up_legs], dtype=object)
 
 def stepParameterPlot(f, step_df, legs):
     
@@ -2330,7 +2071,7 @@ def coordinationComboConsistency(gait_speeds_df, gait_summaries_df, species, icp
 
         # Finished collecting legs for this individual
         # Calculate coord_consistency (swings_with_icp / total_swings)
-        coord_consistency = swings_with_icp / total_swings
+        coord_consistency = swings_with_icp / total_swings if total_swings else np.nan
         # print(individual, coord_consistency) # testing OK
         coord_consistency_dict[individual] = coord_consistency
     
@@ -2400,23 +2141,6 @@ def keepSpecificLegs(swingvec, list_to_keep):
             filtered_swingvec[i] = 'no data'
     return filtered_swingvec
 
-#### General Plotting and Stats
-
-# scatterplot and regression
-def scat(ax, x, y, xlab, ylab, marker_size=5, marker_color = 'k', marker_alpha=0.8):
-    r,p = stats.spearmanr(x,y)
-    if p < 0.05:
-        sns.regplot(ax=ax, x=x, y=y, scatter_kws={'s':marker_size,'color':marker_color}, 
-                    line_kws={'color':marker_color,'linewidth':2})
-    else:
-        ax.scatter(x,y,s=marker_size,alpha=0.8,color=marker_color)
-    print('Raw p',p)
-    print(xlab + ' vs. ' + ylab + ' ρ = ' + str(np.round(r,3)) +  ', p = ', str(np.round(p,3)))
-    ax.set_xlabel(xlab)
-    ax.set_ylabel(ylab)
-    print('n = ' + str(len(x)))
-    return ax
-
 #### Getting specific data out of dataframes, manipulating dataframes
 
 # function to partition a dataframe into groups based on data within a particular column
@@ -2430,1761 +2154,67 @@ def partitionDataframe(df, col, boundaries):
 
     return partitioned_dfs
 
-
-
-# def getCompForCompType(comp_type):
-#     if comp_type == 'swingswing':
-#         comps = ['UpTime','UpTime']
-#     elif comp_type == 'stanceswing':
-#         comps = ['DownTime','UpTime']
-#     elif comp_type == 'swingstance':
-#         comps = ['UpTime','DownTime']
-#     elif comp_type == 'stancestance':
-#         comps = ['DownTime','DownTime']
-#     else:
-#         comps = ['UpTime','UpTime']
-#     return comps  
-
-# def offsetsForLegEvents(offsets, proportions, speeds, ref_leg_events, comp_leg_events, ref_leg_speeds, ref_leg_bodylengths):
-#     for i, ref_event in enumerate(ref_leg_events[:-1]):
-#         next_ref_event = ref_leg_events[i+1]
-#         next_comp_idx = np.where(comp_leg_events>ref_event)[0]
-#         speed_during_step = ref_leg_speeds[i]
-#         length_during_step = ref_leg_bodylengths[i]
-#         if len(next_comp_idx) > 0:
-#             next_comp_event = comp_leg_events[next_comp_idx[0]]
-#             ref_cycle = next_ref_event-ref_event
-#             comp_event_offset = next_comp_event-ref_event
-#             comp_event_phase_proportion = comp_event_offset / ref_cycle
-# #                 print(ref_event, next_comp_event, next_ref_event, comp_event_phase_proportion) # testing
-#             if comp_event_offset <= ref_cycle: 
-#                 offsets.append(comp_event_offset)
-#                 proportions.append(comp_event_phase_proportion)
-#                 speeds.append(speed_during_step/length_during_step)
-#     return offsets, proportions, speeds
-
-
-# def offsetGaitstyleLabels(ax, with_text = True, fontsize = 12, markersize=15):
-    
-#     # add hexapod gait style labels on plot of contralateral vs. ipsilateral offsets
-    
-#     combos, color_dict = get_gait_combo_colors('lateral')
-
-#     star = mpath.Path.unit_regular_star(5)
-    
-#     arrowup, arrowdown, cut_arrowup, cut_arrowdown = getArrowMarkers()
-    
-#     # circle = mpath.Path.unit_circle()
-#     # cut_star = mpath.Path(
-#     #     vertices=np.concatenate([circle.vertices, star.vertices[::-1, ...]]),
-#     #     codes=np.concatenate([circle.codes, star.codes]))
-
-#     tet = color_dict['tetrapod_canonical']
-#     tri = color_dict['tripod_canonical']
-    
-#     ybuff = -0.035
-
-#     # markers
-#     ax.plot(1/3,1/3,marker=arrowup,markersize=markersize,color=tet)
-#     ax.plot(1/3,2/3,marker=arrowdown,markersize=markersize,color=tet)
-#     ax.plot(2/3,1/3,marker=arrowup,markersize=markersize,color=tet)
-#     ax.plot(2/3,2/3,marker=arrowdown,markersize=markersize,color=tet)
-#     ax.plot(1/2,1/3,marker=cut_arrowup,markersize=markersize,color=tet)
-#     ax.plot(1/2,2/3,marker=cut_arrowdown,markersize=markersize,color=tet)
-#     ax.plot(1/2,1/2,marker=star,markersize=markersize,color=tri)
-
-#     if with_text:
-#         # text for tetrapod
-#         ax.text(0.03,1/3+ybuff,'Tetrapod\nAnterograde',color=tet, fontsize=fontsize) # lower left tetrapod
-#         ax.text(0.03,2/3+ybuff,'Tetrapod\nRetrograde',color=tet, fontsize=fontsize) # upper left tetrapod
-
-#         # text for synchronous
-#         ax.text(0.03,0.85,'Synchronous',color=tet, fontsize=fontsize) # upper left synchronous
-#         ax.text(0.03,0.12,'Synchronous',color=tet, fontsize=fontsize) # lower left synchronous
-#         ax.text(0.71,0.85,'Synchronous',color=tet, fontsize=fontsize) # upper right synchronous
-#         ax.text(0.71,0.12,'Synchronous',color=tet, fontsize=fontsize) # lower right synchronous
-        
-#         # text for front-->rear and rear-->front
-#         ax.text(0.72,1/3+ybuff,'Tetrapod\nAnterograde',color=tet, fontsize=fontsize) # lower right
-#         ax.text(0.72,2/3+ybuff,'Tetrapod\nRetrograde',color=tet, fontsize=fontsize) # upper right
-        
-#         # Text on colored background for asynchronous
-#         t1 = ax.text(0.36,0.85,'Asynchronous',color='w', fontsize=fontsize) # upper tetrapod rectangle
-#         t1.set_bbox(dict(facecolor=tet, linewidth=0))
-#         t2 = ax.text(0.36,0.12,'Asynchronous',color='w', fontsize=fontsize) # lower tetrapod rectangle
-#         t2.set_bbox(dict(facecolor=tet, linewidth=0))
-
-#         # text for tripod
-#         ax.text(0.32,1/2-0.01,'Tripod',color=tri, fontsize=fontsize) # Tripod
-# #         ax.text(0.38,0.55,'Synchronous',color=tri) # Synchronous tripod
-    
-#     ax.set_xlim([0,1])
-#     ax.set_ylim([0,1])
-#     ax.set_xlabel('$ϕ_C$ (Normalized Phase)')
-#     ax.set_ylabel('$ϕ_I$ (Normalized Phase)')
-    
-#     return ax
-
-# def swingTimingProportions(offsets, proportions, speeds, step_df, ref_leg, comp_leg, comp_type = 'swingswing'):
-#     '''
-#     offsets = list of (ref_leg -> comp_leg offset)
-#         send an empty list at start, typically fill with offsets for all legs of interest
-    
-#     proportions = list of (ref_leg -> comp_leg offset) / (gait cycle of ref_leg)
-#         send an empty list at start, typically fill with proportions for all legs of interest
-    
-#     speeds = list of speeds during steps of ref_leg
-#         send an empty list at start, typically fill with speeds for all legs of interest
-    
-#     step_df from step_timing sheet of individual clip or combined clips
-    
-#     ref_leg = leg ID (e.g. 'L3')
-    
-#     comp_leg = leg ID (e.g. 'L2')
-    
-#     comp_type can be swingswing or swingstance or stancestance
-    
-#     returns:
-#     offsets (updated with data for ref_leg)
-#     proportions (updated with data for ref_leg)
-#     speeds (updated with data for ref_leg)
-    
-#     '''
-    
-#     comps = getCompForCompType(comp_type)
-    
-#     if 'uniq_id' in step_df.columns: # combined data
-    
-#         individuals = np.sort(np.unique(step_df['uniq_id'].values))
-#         for individual in individuals:
-#             individual_data = step_df[step_df['uniq_id']==individual]
-#             ref_leg_events = individual_data[individual_data['legID'] == ref_leg][comps[0]].values
-#             ref_leg_speeds = individual_data[individual_data['legID'] == ref_leg]['speed_during_step'].values
-#             ref_leg_bodylengths = individual_data[individual_data['legID'] == ref_leg]['average_critter_length'].values
-#             comp_leg_events = individual_data[individual_data['legID'] == comp_leg][comps[1]].values
-#             offsets, proportions, speeds = offsetsForLegEvents(offsets, proportions, speeds, ref_leg_events, comp_leg_events, ref_leg_speeds, ref_leg_bodylengths)
-            
-#     else: # data from just one clip
-    
-#         ref_leg_events = step_df[step_df['legID'] == ref_leg][comps[0]].values
-#         ref_leg_speeds = step_df[step_df['legID'] == ref_leg]['speed_during_step'].values
-#         ref_leg_bodylengths = step_df[step_df['legID'] == ref_leg]['average_critter_length'].values
-#         comp_leg_events = step_df[step_df['legID'] == comp_leg][comps[1]].values
-#         offsets, proportions, speeds = offsetsForLegEvents(offsets, proportions, speeds, ref_leg_events, comp_leg_events, ref_leg_speeds, ref_leg_bodylengths)
-    
-#     return offsets, proportions, speeds
-
-# def swingOffsetPlot(f, step_df): # used by plotClip ... but maybe replace with the coordination heatmap
-    
-#     anterior_offsets, opposite_offsets_lateral, opposite_offsets_rear, n_anterior_offsets, n_opposite_offsets_lateral, n_opposite_offsets_rear = getSwingOffsets(step_df)
-    
-#     toPlot = [anterior_offsets, opposite_offsets_lateral, opposite_offsets_rear,
-#               n_anterior_offsets, n_opposite_offsets_lateral, n_opposite_offsets_rear]
-
-#     ylabs = ['Swing Offset:\nAnterior leg (sec)',
-#              'Swing Offset:\nOpposite lateral leg (sec)',
-#              'Swing Offset:\nOpposite rear leg (sec)',
-#              'Anterior swing offset / \n gait cycle',
-#              'Opposite lateral swing offset / \n lateral gait cycle',
-#              'Opposite rear swing offset / \n rear gait cycle']
-    
-#     #### do not need these with new version
-#     # a, sc, sz, ji = boxScatterParams()
-#     for i, d in enumerate(toPlot):
-        
-#         stuff_to_plot = toPlot[i]
-
-#         # new 2026 version with seaborn
-#         sns.boxplot(stuff_to_plot, ax=f.axes[i], width = 0.4, showfliers=False,
-#                     legend=False, color = 'tab:blue')
-#         sns.stripplot(stuff_to_plot, ax=f.axes[i], color='slategray', size=3, jitter=True)
-
-#         #### old version ... scatter was not showing up over boxes
-#         # bp = f.axes[i].boxplot(stuff_to_plot, patch_artist=True, showfliers=False)
-#         # bp = formatBoxPlots(bp, ['tab:blue'], ['white'], ['lightsteelblue'])
-        
-#         # # add scatter over the boxplot
-#         # xScatter = np.random.normal(1, ji, size=len(stuff_to_plot))
-#         # f.axes[i].scatter(xScatter, stuff_to_plot, s=sz, c=sc, alpha = a)
-        
-#         # add axes labels
-#         f.axes[i].set_ylabel(ylabs[i])
-#         f.axes[i].set_xticks([])
-
-#     return f
-
-
-# def makeLegDict():
-#     leg_dict = {}
-#     legs = ['R1', 'R2', 'R3', 'R4', 'L1', 'L2', 'L3', 'L4']
-#     gait_data = ['stance_times', 'swing_times', 'duty_factors', 'gait_cycles']
-#     interleg_data = ['down_to_up_opposite', 'down_to_up_anterior',
-#                      'down_to_down_opposite', 'down_to_down_anterior',
-#                      'up_to_up_opposite', 'up_to_up_anterior']
-#     for leg in legs:
-#         leg_dict[leg] = {}
-#         for g in gait_data:
-#             leg_dict[leg][g] = []
-#         for i in interleg_data:
-#             leg_dict[leg][i] = []
-
-#     return leg_dict
-
-# # from list of leg_downs, leg_ups, get stance_times, swing_times, gait_cycles, duty_factors
-
-
-# # add data from up_down_times (one video) to leg_dict (multiple videos)
-# def addDataToLegDict(leg_dict, up_down_times):
-#     opposite_dict, anterior_dict = getOppAndAntLeg()
-
-#     for leg in sorted(leg_dict.keys()):
-#         downs = up_down_times[leg]['d']
-#         ups = up_down_times[leg]['u']
-
-#         downs, ups, stance_times, swing_times, gait_cycles, duty_factors = getStepSummary(downs, ups)
-
-#         if len(stance_times) == 0:
-#             print('No gait data for ' + leg)
-
-#         else:
-#             leg_dict[leg]['stance_times'].extend(stance_times)
-#             leg_dict[leg]['swing_times'].extend(swing_times)
-#             leg_dict[leg]['gait_cycles'].extend(gait_cycles)
-#             leg_dict[leg]['duty_factors'].extend(duty_factors)
-
-#             # timing with other legs
-#             # down to down (opposite, anterior)
-#             # down to up (opposite, anterior)
-#             # up to up (opposite, anterior)
-#             opposite_leg = opposite_dict[leg]
-#             anterior_leg = anterior_dict[leg]
-
-#             ups_anterior = up_down_times[anterior_leg]['u']
-#             ups_opposite = up_down_times[opposite_leg]['u']
-
-#             downs_anterior = up_down_times[anterior_leg]['d']
-#             downs_opposite = up_down_times[opposite_leg]['d']
-
-#             # down_to_up_opposite
-#             down_to_up_opposite = getIntervals(downs, ups_opposite)
-#             leg_dict[leg]['down_to_up_opposite'].extend(down_to_up_opposite)
-
-#             # down_to_up_anterior
-#             down_to_up_anterior = getIntervals(downs, ups_anterior)
-#             leg_dict[leg]['down_to_up_anterior'].extend(down_to_up_anterior)
-
-#             # down_to_down_opposite
-#             down_to_down_opposite = getIntervals(downs, downs_opposite)
-#             leg_dict[leg]['down_to_down_opposite'].extend(down_to_down_opposite)
-
-#             # down_to_down_anterior
-#             down_to_down_anterior = getIntervals(downs, downs_anterior)
-#             leg_dict[leg]['down_to_down_anterior'].extend(down_to_down_anterior)
-
-#             # up_to_up_opposite
-#             up_to_up_opposite = getIntervals(ups, ups_opposite)
-#             leg_dict[leg]['up_to_up_opposite'].extend(up_to_up_opposite)
-
-#             # up_to_up_anterior
-#             up_to_up_anterior = getIntervals(ups, ups_anterior)
-#             leg_dict[leg]['up_to_up_anterior'].extend(up_to_up_anterior)
-
-#     return leg_dict
-
-
-# # getIntervals =
-
-
-# def choose_lateral_rear():
-#     print('\nWhich leg set should we do?')
-#     print('   1. rear legs')
-#     print('   2. lateral legs')
-#     selection = input('\nChoose one: ')
-#     try: 
-#         choice = int(selection)
-#     except:
-#         print(selection + ' is not valid, defaulting to lateral legs')
-#         choice = 2  
-#     if choice == 1:
-#         leg_set = 'rear'
-#     else:
-#         leg_set = 'lateral'
-#     print('You chose the ' + leg_set + ' legs')
-#     return leg_set
-
-# def plotSimulatedSteps(ax, num_legs, num_cycles, duty_factor, anterior_offset, opposite_offset):
-#     # start legs from rear left
-#     legs = get_leg_list(num_legs, 'leftright')
-#     half_legs = int(num_legs/2)
-
-#     # get timing of stance starts
-#     stance_start = {}
-#     base_time = np.arange(-3,num_cycles,1)
-
-#     for i in np.arange(0,half_legs):
-#         leg_num = 'L' + str(half_legs-i)
-#         stance_start[leg_num] = base_time + (i * anterior_offset)
-#         rleg = leg_num.replace('L','R')
-#         stance_start[rleg] = stance_start[leg_num] + opposite_offset
-
-#     plot_legs = list(reversed(legs))
-#     leg_y = dict(zip(plot_legs,np.arange(1,len(plot_legs) + 1)))
-
-#     stance_color, swing_color = stanceSwingColors()
-
-#     for leg in plot_legs:
-#         for stance in stance_start[leg]:
-#             lowerleft_y = leg_y[leg]
-#             lowerleft_x = stance
-#             stance_rect = patches.Rectangle((lowerleft_x,lowerleft_y),duty_factor,1,facecolor=stance_color)
-#             ax.add_patch(stance_rect)
-
-#             lowerleft_x += duty_factor
-#             swing_rect = patches.Rectangle((lowerleft_x,lowerleft_y),1-duty_factor,1,facecolor=swing_color)
-#             ax.add_patch(swing_rect)
-            
-#     ax.set_xlabel('Gait Cycle')
-#     ax.set_ylabel('Legs')
-#     ax.set_yticks(np.arange(0,num_legs)+1.5, plot_legs)
-#     ax.set_ylim([1,num_legs+1])
-
-#     return ax, plot_legs, stance_start
-
-# 
-
-# # get dictionary of posterior legs keyed by each leg
-# def getPosteriorLeg():
-#     legs = ['R1', 'R2', 'R3', 'R4', 'L1', 'L2', 'L3', 'L4']
-#     posteriors = ['R2','R3','R1','R1','L2','L3','L1','L1']
-#     posterior_dict = dict(zip(legs, posteriors))
-#     return posterior_dict
-
-# # test if a file can be found
-# # input = path to file
-# def fileTest(fname):
-#     file_test = glob.glob(fname)
-#     if len(file_test) == 0:
-#         err = 'could not find ' + fname
-#         print(err)
-#         sys.exit()
-        
-#     else:
-#         print('Found ' + fname)
-
-
-# # addLegToPlot is deprecated in favor of plotStepsForLegs
-# # def addLegToPlot(f, a, ylev, footdown, footup, videoEnd=6.2):
-# #     steps = []
-# #     stepTimes = [0]
-# #     stance_color, swing_color = stanceSwingColors()
-
-# #     if footdown[0] < footup[0]:
-# #         steps.append('u')
-# #     else:
-# #         steps.append('d')
-
-# #     while len(footdown) > 0 and len(footup) > 0:
-# #         if footdown[0] < footup[0]:
-# #             steps.append('d')
-# #             stepTimes.append(footdown[0])
-# #             footdown = footdown[1:]
-# #         else:
-# #             steps.append('u')
-# #             stepTimes.append(footup[0])
-# #             footup = footup[1:]
-
-# #     # deal with last step
-# #     if len(footdown) > 0:
-# #         steps.append('d')
-# #         stepTimes.append(footdown[0])
-# #     elif len(footup) > 0:
-# #         steps.append('u')
-# #         stepTimes.append(footup[0])
-
-# #     lastStepTime = videoEnd
-# #     stepTimes.append(lastStepTime)
-# #     rectHeight = 1
-
-# #     for i, step in enumerate(stepTimes[:-1]):
-# #         if steps[i] == 'd':
-# #             fc = stance_color
-# #             ec = 'k'
-# #         else:
-# #             fc = swing_color
-# #             ec = 'k'
-
-# #         # ax.add_patch(Rectangle((1, 1), 2, 6))
-# #         a.add_patch(Rectangle((stepTimes[i], ylev - rectHeight / 2), stepTimes[i + 1] - stepTimes[i], rectHeight,
-# #                               edgecolor=None, facecolor=fc, fill=True, lw=1))
-
-# #     return f, a
-
-
-# # get durations of stances and swings for a leg
-# # inputs = lists of times of foot-down (d) and foot-up (u)
-# # can get these lists from leg_dictionary, out of getDataFromFile
-# def getStancesSwings(d, u):
-#     stances = []
-#     swings = []
-
-#     # get stance durations
-#     if d[-1] > u[-1]:
-#         # last down is greater than last up
-#         # so ... going to ignore last down
-#         downs = d[:-1]
-#     else:
-#         downs = d
-
-#     for step in downs:
-#         upstep = u[np.argmax(u > step)]
-#         # print(step,upstep)
-#         duration = upstep - step
-#         stances.append(duration)
-
-#     # get swing durations
-#     if u[-1] > d[-1]:
-#         # last up is greater than last down
-#         # so ... going to ignore last up
-#         ups = u[:-1]
-#     else:
-#         ups = u
-
-#     for step in ups:
-#         downstep = d[np.argmax(d > step)]
-#         # print(step,downstep)
-#         duration = downstep - step
-#         swings.append(duration)
-
-#     stances = np.array(stances)
-#     swings = np.array(swings)
-
-#     return stances, swings
-
-
-# # given 2 legs ... get intervals between the down-steps of those legs
-# # input = lists of times of down-steps
-# def getStepIntervals(leg_down_1, leg_down_2):
-#     intervals = []
-
-#     if leg_down_1[-1] > leg_down_2[-1]:
-#         # last step of leg 1 is after leg 2 ... so we will ignore it
-#         leg_down_1 = leg_down_1[:-1]
-
-#     for step in leg_down_1:
-#         next_step = leg_down_2[np.argmax(leg_down_2 > step)]
-#         # print(step,upstep)
-#         duration = next_step - step
-#         intervals.append(duration)
-
-#     return intervals
-
-
-# # boxplot of stance or swing data
-# def plot_stance(leg_dict, leg_list, to_plot='stance', show_plot=True):
-#     plt.style.use('fivethirtyeight')
-#     box_data = []
-
-#     for leg in leg_list:
-#         stances_leg, swings_leg = getStancesSwings(np.array(leg_dict[leg]['d']), np.array(leg_dict[leg]['u']))
-#         if to_plot == 'swing':
-#             box_data.append(swings_leg)
-#             ylab = 'Swing Time (sec)'
-#         else:
-#             box_data.append(stances_leg)
-#             ylab = 'Stance Time (sec)'
-
-#     if show_plot:
-#         f, a = plot_box_data(leg_list, box_data, ylab, True)
-#     else:
-#         f, a = plot_box_data(leg_list, box_data, ylab, False)
-
-#     return box_data, f, a
-
-
-# def plot_box_data(leg_list, box_data, ylab, show_plot=True):
-#     f, a = plt.subplots(1, figsize=(len(leg_list), 4), facecolor='w')
-#     a.boxplot(box_data)
-#     a.set_xticklabels(leg_list)
-#     a.set_ylabel(ylab)
-#     a.set_xlabel('legs')
-#     a.set_facecolor('w')
-#     plt.subplots_adjust(bottom=0.13, left=0.13)
-#     if show_plot:
-#         plt.show()
-#     return f, a
-
-
-# def save_stance_swing(data_folder, leg_list, stance_data, swing_data):
-#     out_file = os.path.join(data_folder, 'stance_swing.csv')
-#     with open(out_file, 'w') as o:
-#         o.write('leg,datatype,data\n')
-#         for i, leg in enumerate(leg_list):
-#             o.write(leg + ',stance,' + ' '.join([str(round(x, 3)) for x in stance_data[i]]) + '\n')
-#             o.write(leg + ',swing,' + ' '.join([str(round(x, 3)) for x in swing_data[i]]) + '\n')
-#     return
-
-
-# def saveStepStats(leg_dict, leg_group='first'):
-#     stance_times = []
-#     swing_times = []
-#     gait_cycles = []
-#     duty_factors = []
-
-#     if leg_group == 'first':
-#         legs = ['L3', 'L2', 'L1', 'R1', 'R2', 'R3']
-#         leg_prefix = 'legs1-3_'
-#     else:
-#         legs = ['L4', 'R4']
-#         leg_prefix = 'leg4_'
-
-#     for leg in legs:
-#         stance_times.extend(leg_dict[leg]['stance_times'])
-#         swing_times.extend(leg_dict[leg]['swing_times'])
-#         gait_cycles.extend(leg_dict[leg]['gait_cycles'])
-#         duty_factors.extend(leg_dict[leg]['duty_factors'])
-
-#     ofile = leg_prefix + 'stance_times' + '.csv'
-#     o = open(ofile, 'w')
-#     for s in stance_times:
-#         o.write(str(s) + '\n')
-#     o.close()
-
-#     ofile = leg_prefix + 'swing_times' + '.csv'
-#     o = open(ofile, 'w')
-#     for s in swing_times:
-#         o.write(str(s) + '\n')
-#     o.close()
-
-#     ofile = leg_prefix + 'gait_cycles' + '.csv'
-#     o = open(ofile, 'w')
-#     for s in gait_cycles:
-#         o.write(str(s) + '\n')
-#     o.close()
-
-#     ofile = leg_prefix + 'duty_factors' + '.csv'
-#     o = open(ofile, 'w')
-#     for s in duty_factors:
-#         o.write(str(s) + '\n')
-#     o.close()
-
-
-# def find_nearest(num, arr):
-#     # given a number and an array of numbers
-#     # return the number from the array that is closest to the input number
-#     array = np.asarray(arr)
-#     idx = (np.abs(array - num)).argmin()
-#     return array[idx]
-
-
-
-
-# def get_gait_combo_colors(leg_set = 'lateral'):
-
-#     # I recoded this to swingPatternColors, currently in swingcombos.py
-#     plot_styles = plotStyles.getPlotStyles()
-
-#     if leg_set in ['rear','two', 'human', 'bipod', 2]:
-#         num_legs = 2
-#     if leg_set in ['lateral','six','insect', 'hexapod', 6]:
-#         num_legs = 6
-#     if leg_set in ['quad', 'four', 'tetrapod', 'cat', 'dog', 4]:
-#         num_legs = 4
-
-#     if num_legs == 2:
-#         all_combos = ['stand','step','hop']    
-#         plot_colors = ['#faa802', 'forestgreen', '#ff0303']
-#     elif num_legs == 4:
-#         all_combos = ['stand','walk','trot','pace','gallop','single leg','jump']
-#         plot_colors = plot_styles['plot_colors'][:len(all_combos)]
-#     elif num_legs == 6:
-#         all_combos = ['stand','pentapod','tetrapod_canonical','tetrapod_gallop', 'tetrapod_other',
-#                 'tripod_canonical','tripod_other','unclassified','other']
-#         plot_colors = ['#faa802', '#c375f0', '#0273a3', '#63cbf7', '#bbe9fc',
-#                        '#d22d7b', '#f7a3ca', '#2e2c2c', '#8a8a8a']
-    
-#     # add 'white' for no data
-#     all_combos.append('no data')
-#     plot_colors = np.append(plot_colors,'white')
-#     combo_colors = dict(zip(all_combos, plot_colors))
-
-#     return all_combos, combo_colors
-
-# def percentagesPlotWithLegend(ax, groups, categories, percentages, plot_colors, ylab):  
-#     '''
-#     categories = list of categories for proportions 
-#     plot_colors = list of colors for proportions (must be same size as proportion categories)
-#     proportions = list of lists of values for each category
-#     groups = list of group names (must be same length as proportions)
-#     '''
-    
-#     barWidth = 0.5
-    
-#     for i, groupname in enumerate(groups):
-
-#         for j, category in enumerate(categories):
-
-#             if j == 0:
-#                 bottom = 0
-
-#             if i == 0: # first dataset ... plot everything at 0 value to make labels for legend
-#                 ax.bar(i, 0, bottom = bottom, color = plot_colors[j],
-#                        edgecolor='white', width=barWidth, label=categories[j])
-
-#             ax.bar(i, percentages[i][j], bottom = bottom, color = plot_colors[j],
-#                 edgecolor='white', width=barWidth)
-
-#             bottom += percentages[i][j]
-
-#     # set x tick labels
-#     ax.set_xticks(np.arange(len(groups)))
-#     if len(groups) > 1:
-#         ax.set_xticklabels(groups)
-#     else:
-#         ax.set_xticks([])
-    
-#     # set y axis label
-#     ax.set_ylabel(ylab)
-#     ax.set_ylim([0,100])
-
-#     # Add a legend
-#     handles, labels = ax.get_legend_handles_labels()
-#     ax.legend(reversed(handles), reversed(labels), loc='upper left', bbox_to_anchor=(1,1), ncol=1, fontsize=8)
-#     return ax
-
-
-
-
-
-
-
-
-# def getGaitStyleVec(excel_file, leg_set = 'lateral', sheetname = 'gait_styles'):
-    
-#     try:
-#         gait_df = pd.read_excel(excel_file, sheet_name=sheetname)
-#     except:
-#         print('No gait_styles sheet in ' + excel_file)
-#         return None, None
-    
-#     # get gait categories and colors for these categories        
-#     if leg_set in ['rear','two','human']:
-#         # all_combos, combo_colors = get_gait_combo_colors('rear')
-#         data_column = 'gaits_rear'
-        
-#     elif leg_set in ['four','cat','dog','tetrapod']:
-#         data_column = 'gaits'
-        
-#     else:
-#         # all_combos, combo_colors = get_gait_combo_colors('lateral')
-#         data_column = 'gaits_lateral'
-        
-#     times = gait_df.frametimes.values
-#     gait_styles = gait_df[data_column].values
-    
-#     return times, gait_styles
-
-# def gaitStyleLegend(ax, leg_set = 'lateral'):
-    
-#     # get the plot colors for each gait style
-#     all_combos, combo_colors = get_gait_combo_colors(leg_set)
-    
-#     # print(all_combos)
-#     # print(combo_colors)
-
-#     for i, combo in enumerate(all_combos):
-#         ax.plot([0.6,0.65],[i,i], color=combo_colors[combo], linewidth=10)
-#         plt.text(0, i-0.2, combo.replace('_',' '), fontsize=8)
-
-#     ax.set_xlim([-0.01, 0.66])
-#     ax.set_ylim([-0.5, i + 0.5])
-#     plt.axis('off')
-#     return ax
-
-# def tetrapod_swing_categories():
-#     leg_combo_keys = ['trot','gallop','pace']
-#     leg_combo_values = [['L1_R2','L2_R1'], ['L1_R1','L2_R2'], ['L1_L2','R1_R2']]
-#     swing_categories = dict(zip(leg_combo_keys, leg_combo_values))
-#     return swing_categories
-
-# def define_swing_categories():
-#     leg_combo_keys = ['tripod_canonical', 
-#                 'tetrapod_canonical', 
-#                 'tetrapod_gallop',
-#                 ]    
-#     # combinations should be sorted by leg name!
-#     leg_combo_values = [['L1_L3_R2', 'L2_R1_R3'],
-#                         ['L1_R2', 'L2_R3', 'L3_R1', 'L2_R1', 'L3_R2', 'L1_R3'],
-#                         ['L1_R1', 'L2_R2', 'L3_R3']]    
-#     swing_categories = dict(zip(leg_combo_keys, leg_combo_values))
-#     return swing_categories
-
-# def rearCombos(rearleg_swing_counts):
-#     rear_combos = {}
-    
-#     if 'none' in rearleg_swing_counts.keys():  
-#         rear_combos['stand'] = rearleg_swing_counts['none']
-#     if 'L4_R4' in rearleg_swing_counts.keys():
-#         rear_combos['hop'] = rearleg_swing_counts['L4_R4']
-    
-#     rear_combos['step'] = 0
-#     if 'L4' in rearleg_swing_counts.keys():
-#         rear_combos['step'] += rearleg_swing_counts['L4']
-#     if '$4' in rearleg_swing_counts.keys():
-#         rear_combos['step'] += rearleg_swing_counts['R4']
-            
-#     return rear_combos
-
-# def combineDictionariesWithCommonKeys(dict_list):
-#     combined_dict = {}
-
-#     for d in dict_list:
-#         for k in d.keys():
-#             if k in combined_dict.keys():
-#                 combined_dict[k] += d[k]
-#             else:
-#                 combined_dict[k] = d[k]
-    
-#     return combined_dict
-
-# def get_swing_categories(swing_combination, leg_set = 'lateral'):
-    
-#     # this is where we can adjust gait styles
-#     # for tardigrades, leg_set can be 'lateral' or 'rear'
-#     # can also do other species, e.g. 'human', or 'cat', or 'dog' or 'tetrapod', or whatever . . . 
-    
-#     if leg_set in ['rear','two','human']:
-
-#         if swing_combination == 'none' or swing_combination == '':
-#             gait_style = 'stand'
-#         elif swing_combination in ['L1_R1','L4_R4']:
-#             gait_style = 'hop'
-#         else: # L4 or R4
-#             gait_style = 'step'
-
-#     elif leg_set in ['four','tetrapod','cat','dog']:
-        
-#         swinging_legs = swing_combination.split('_')    
-#         num_legs_swinging = len(swinging_legs)
-        
-#         if swing_combination == 'none' or swing_combination == '':
-#             gait_style = 'stand'
-#         elif num_legs_swinging == 1:
-#             gait_style = 'walk'
-#         elif swing_combination in ['L1_R2','L2_R1']:
-#             gait_style = 'trot'
-#         elif swing_combination in ['L1_R1','L2_R2']:
-#             gait_style = 'gallop'
-#         elif swing_combination in ['L1_L2','R1_R2']:
-#             gait_style = 'pace'
-#         elif num_legs_swinging == 3:
-#             gait_style = 'unipod'
-#         else:
-#             gait_style = 'jump'       
-
-#     else: # lateral legs of tardigrades, or any hexapod style gait
-
-#         # swing_combination is a sorted string of leg names, separated by underscore
-#         # e.g. 'L1_L3_R2' or 'L1_R3' (all L's comes before R's)    
-#         swing_categories = define_swing_categories() # hexapod combos: tripod and tetrapod groups
-        
-#         # how many legs are swinging?
-#         if swing_combination == 'none' or swing_combination == '':
-#             num_legs_swinging = 0
-#             swinging_legs = ''
-#         else:
-#             swinging_legs = swing_combination.split('_')    
-#             num_legs_swinging = len(swinging_legs)
-        
-#         if num_legs_swinging == 0:
-#             gait_style = 'stand'
-#         elif num_legs_swinging == 1:
-#             gait_style = 'pentapod'
-#         elif num_legs_swinging == 2: # tetrapod!
-#             if swing_combination in swing_categories['tetrapod_canonical']:
-#                 gait_style = 'tetrapod_canonical'
-#             elif swing_combination in swing_categories['tetrapod_gallop']:
-#                 gait_style = 'tetrapod_gallop'
-#             else:
-#                 gait_style = 'tetrapod_other'
-#         elif num_legs_swinging == 3: # tripod!
-#             if swing_combination in swing_categories['tripod_canonical']:
-#                 gait_style = 'tripod_canonical'
-#             else:
-#                 gait_style = 'tripod_other'
-#         else:
-#             gait_style = 'other' # 4 or more 
-    
-#     return gait_style
-
-
-# def get_leg_swing_counts(leg_matrix, leg_set = 'lateral'):
-#     # function to get dictionary of #frames swinging for combinations of legs
-#     # keys = leg_combo (e.g. 'L1_R2')
-#     # values = number of frames where that combination of legs = swinging simultaneously
-
-#     leg_combos = get_leg_combos()[0]
-#     if leg_set == 'rear':
-#         legs = leg_combos['legs_4']
-#     else:
-#         legs = leg_combos['legs_lateral']
-
-#     legs = np.array(legs)
-
-#     # get number of frames
-#     num_cols = np.shape(leg_matrix)[1]
-
-#     # set up leg_swing_counts dictionary
-#     # set count of where no legs are swinging to zero
-#     leg_swing_counts = {}
-#     leg_swing_counts['none'] = 0
-
-#     for col_ind in np.arange(num_cols):
-
-#         # in this column (frame), find indices of legs that are swinging (i.e. equal to 1)
-#         one_indices = np.where(leg_matrix[:, col_ind] == 1)
-
-#         # convert indices to leg names
-#         swinging_legs = legs[one_indices]
-
-#         # combine legs into a single string to use as a key
-#         swinging_leg_key = '_'.join(sorted(swinging_legs))
-
-#         # if this frame has no legs swinging, add one to the 'none' count
-#         if len(swinging_leg_key) == 0:
-#             leg_swing_counts['none'] += 1
-
-#         # if this combo is not yet in the dictionary, 
-#         else:
-#             # if this combo is already in the dictionary, add one to its count
-#             if swinging_leg_key in leg_swing_counts.keys():
-#                 leg_swing_counts[swinging_leg_key] += 1
-#             # if this combo is not yet in the dictionary, set its count to 1
-#             else:
-#                 leg_swing_counts[swinging_leg_key] = 1
-
-#     return leg_swing_counts
-
-# # given a dataframe containing step data (including a column for 'clip'
-# # return metachronal lag (time between swings of hindlimbs and forelimbs)
-# #     swing of foreleg step seen AFTER midleg swing AFTER hindleg swing!
-# # and return normalized metachronal lag (normalized to hindlimb period)
-# def get_metachronal_lag(df):
-#     metachronal_lag = []  # initialize empty list
-#     normalized_metachronal_lag = []  # initialize empty list
-#     clips = np.unique(df['clip'].values)
-
-#     hind_legs = ['L3', 'R3']
-#     mid_legs = ['L2', 'R2']
-#     fore_legs = ['L1', 'R1']
-
-#     # go through each clip
-#     for clip in clips:
-#         clip_slice = df[df['clip'] == clip]
-
-#         # go through each hind_leg
-#         for leg_index, hind_leg in enumerate(hind_legs):
-#             mid_leg = mid_legs[leg_index]
-#             fore_leg = fore_legs[leg_index]
-
-#             hind_steps = clip_slice[clip_slice.ref_leg == hind_leg]['down_time'].values
-#             hind_swings = clip_slice[clip_slice.ref_leg == hind_leg]['up_time'].values
-#             hind_periods = clip_slice[clip_slice.ref_leg == hind_leg]['gait_cycle'].values
-#             mid_steps = clip_slice[clip_slice.ref_leg == mid_leg]['down_time'].values
-#             fore_steps = clip_slice[clip_slice.ref_leg == fore_leg]['down_time'].values
-#             fore_swings = clip_slice[clip_slice.ref_leg == fore_leg]['up_time'].values
-
-#             # go through hind_steps
-#             for i, step in enumerate(hind_steps):
-
-#                 # get gait_cycle associated with this step
-#                 hind_leg_period = hind_periods[i]
-
-#                 # get swing_time associated with this step
-#                 hind_swings_after_step = hind_swings[np.where(hind_swings > step)]
-#                 if len(hind_swings_after_step) == 0:
-#                     break
-#                 else:
-#                     hind_swing_time = hind_swings_after_step[0]
-
-#                 # get mid_leg step AFTER the hind_leg step
-#                 mid_steps_after_hind_step = mid_steps[np.where(mid_steps > step)]
-#                 if len(mid_steps_after_hind_step) == 0:
-#                     break
-#                 else:
-#                     mid_step_time = mid_steps_after_hind_step[0]
-
-#                 # get fore_leg step AFTER this mid leg step
-#                 fore_steps_after_mid_step = fore_steps[np.where(fore_steps > mid_step_time)]
-#                 if len(fore_steps_after_mid_step) == 0:
-#                     break
-#                 else:
-#                     fore_step_time = fore_steps_after_mid_step[0]
-
-#                 # get fore_leg SWING after this fore_leg step
-#                 fore_swings_after_fore_steps = fore_swings[np.where(fore_swings > fore_step_time)]
-#                 if len(fore_swings_after_fore_steps) == 0:
-#                     break
-#                 else:
-#                     fore_swing_time = fore_swings_after_fore_steps[0]
-
-#                 # passed all the tests ... find the metachronal lag for this step
-#                 lag = fore_swing_time - hind_swing_time # could also do fore_step_time - 
-#                 if lag > 0:  # sometimes hindstep duration is super long, and foreleg swings before hindleg does
-#                     metachronal_lag.append(np.round(lag, 3))
-#                     normalized_metachronal_lag.append(np.round(lag / hind_leg_period, 3))
-
-#     return metachronal_lag, normalized_metachronal_lag
-
-
-
-# # prompt to remove the folder containing individual frames saved from a clip
-# def removeFramesFolder(movie_file):
-#     frames_folder = movie_file.split('.')[0] + '_frames'
-#     fileList = glob.glob(frames_folder)
-#     if frames_folder in fileList:
-#         selection = input('Remove frames folder? (y) or (n): ')
-#         if selection == 'y':
-#             print(' ... removing ' + frames_folder + '\n')
-#             shutil.rmtree(frames_folder)
-
-# def getSavedBackgrounds(background_image_folder = 'background_images'):
-#     # make folder for background images, or copy what's in there 
-#     wd = os.getcwd()
-#     if len(glob.glob(background_image_folder)) == 0:
-#         os.mkdir(background_image_folder)
-#     else:
-#         print('\n ...Copying background images from ' + background_image_folder)
-#         background_images = glob.glob(os.path.join(background_image_folder, '*background*png'))
-#         for img in background_images:
-#             imfilename = os.path.basename(img)
-#             shutil.copyfile(img, os.path.join(wd,imfilename))
-
-# def backupBackgrounds(background_image_folder, removeImages = False):
-#     print('\nSaving background images to ' + background_image_folder)
-#     background_images = glob.glob('*background*png')
-#     if len(background_images) > 0:
-#         for bi in background_images:
-#             shutil.move(bi, os.path.join(background_image_folder,bi))
-#         if removeImages:
-#             print('... cleaning up background images ...')
-#             for bi in background_images:
-#                 os.remove(bi)
-            
-
-# def cleanUpTrash(movie_file):
-#     fstem = movie_file.split('.')[0]
-#     bg = glob.glob(fstem + '*background.png')
-#     fi = glob.glob(fstem + '*first.png')
-#     la = glob.glob(fstem + '*last.png')
-#     for f in [bg, fi, la]:
-#         if len(f) > 0:
-#             os.remove(f[0])
-
-# def getStartEndTimesFromMovie(data_folder, movie_info):
-#     frameTimes = []
-
-#     vid = cv2.VideoCapture(os.path.join(data_folder, movie_info['movie_name']))
-#     while (vid.isOpened()):
-    
-#         ret, frame = vid.read()
-#         if ret: # found a frame
-#             frameTime = int(vid.get(cv2.CAP_PROP_POS_MSEC))
-#             frameTimes.append(frameTime)
-
-#         else:
-#             break
-#     vid.release()
-
-#     frameTimes = [float(x)/1000 for x in frameTimes if x > 0]
-#     return frameTimes[0], frameTimes[-1]
-
-
-
-# # in a pair of experiments loaded into df1 and df2 
-# # plot step parameters for each experiment for a set of legs to compare
-
-# # error bars for stance and swing duration:
-# # choose from std or sem (could also use 95%CI but need to code that)
-# # sem is really small, b/c sample size (every single step for all legs being compared) is so big
-# def compare_step_parameters(groups, dataframes, legs):
-    
-#     df1, df2 = dataframes
-
-#     stance_color, swing_color = stanceSwingColors()
-
-#     # get stances and swings from the two dataframes
-#     stances_1 = df1[df1['ref_leg'].isin(legs)]['stance_time'].values
-#     stances_2 = df2[df2['ref_leg'].isin(legs)]['stance_time'].values
-#     stances = [np.mean(stances_1),np.mean(stances_2)]
-#     # stance_err = [np.std(stances_1),np.std(stances_2)]
-#     stance_err = [sem(stances_1),sem(stances_2)]
-
-#     swings_1 = df1[df1['ref_leg'].isin(legs)]['swing_time'].values
-#     swings_2 = df2[df2['ref_leg'].isin(legs)]['swing_time'].values
-#     swings = [np.mean(swings_1),np.mean(swings_2)]
-#     # swing_err = [np.std(swings_1),np.std(swings_2)]
-#     swing_err = [sem(swings_1),sem(swings_2)]
-
-#     # get gait cycles from the two dataframes
-#     gait_cycles_1 = df1[df1['ref_leg'].isin(legs)]['gait_cycle'].values
-#     gait_cycles_2 = df2[df2['ref_leg'].isin(legs)]['gait_cycle'].values
-#     gait_cycles = [gait_cycles_1,gait_cycles_2]
-
-#     # get duty factors from the two dataframes
-#     duty_factors_1 = df1[df1['ref_leg'].isin(legs)]['duty_factor'].values
-#     duty_factors_2 = df2[df2['ref_leg'].isin(legs)]['duty_factor'].values
-#     duty_factors = [duty_factors_1,duty_factors_2]
-
-#     # get metachronal lags from the two dataframes
-#     ml1, nml1 = get_metachronal_lag(df1)
-#     ml2, nml2 = get_metachronal_lag(df2)
-#     ml = [ml1,ml2]
-#     nml = [nml1,nml2]
-
-#     # set up a figure
-#     fig = plt.figure(figsize=(8,6), dpi=300, constrained_layout = True)
-
-#     # Stance and Swing duration
-#     ax1 = fig.add_subplot(321)
-#     ax1.barh(groups, stances, align='center', height=.25, xerr = stance_err,
-#              color=stance_color, label='stances')
-#     ax1.barh(groups, swings, align='center', height=.25, left=stances, xerr = swing_err,
-#              color=swing_color, label='swings')
-#     ax1.set_xlabel('Stance and Swing time (sec)')
-#     ax1.set_yticks(np.array(range(len(groups))))
-#     ax1.set_yticklabels(groups, fontsize=10)
-#     ax1.set_facecolor('lightsteelblue') #lightslategrey skyblue darkseagreen lightsteelblue
-
-#     # Gait_cycle (aka leg period)
-#     ax3 = fig.add_subplot(323)
-#     bp3 = ax3.boxplot(gait_cycles, vert = False)
-#     bp3 = bw_boxplot(bp3)
-#     ax3.set_yticks(np.array(range(len(groups)))+1)
-#     ax3.set_yticklabels(groups, fontsize=10)
-#     ax3.set_xlabel('Leg Period (sec)')
-
-#     # Duty Factor
-#     ax5 = fig.add_subplot(325)
-#     bp5 = ax5.boxplot(duty_factors, vert = False)
-#     bp5 = bw_boxplot(bp5)
-#     ax5.set_yticks(np.array(range(len(groups)))+1)
-#     ax5.set_yticklabels(groups, fontsize=10)
-#     ax5.set_xlabel('Duty factor')
-
-#     # Metachronal lag
-#     ax2 = fig.add_subplot(322)
-#     bp2 = ax2.boxplot(ml, vert = False)
-#     bp2 = bw_boxplot(bp2)
-#     ax2.set_yticks(np.array(range(len(groups)))+1)
-#     ax2.set_yticklabels(groups, fontsize=10)
-#     ax2.set_xlabel('Metachronal lag (sec)')
-
-#     # Normalized metachronal lag
-#     ax4 = fig.add_subplot(324)
-#     bp4 = ax4.boxplot(nml, vert = False)
-#     bp4 = bw_boxplot(bp4)
-#     ax4.set_yticks(np.array(range(len(groups)))+1)
-#     ax4.set_yticklabels(groups, fontsize=10)
-#     ax4.set_xlabel('Normalized metachronal lag')
-
-#     plt.show()
-
-# def get_paired_step_parameters(parameters, legs, groups, dataframes, size_speed_dictionaries):
-       
-#     print('Comparing parameters for ' + ', '.join(legs) + ' in ' + ' & '.join(groups))    
-#     print(' ... looking at ' + ', '.join(parameters))
-    
-#     # get individuals from clip names
-#     clips = np.unique(dataframes[0]['clip'])
-#     individuals = np.unique(sorted([int(individualFromClipname(clipname)) for clipname in clips]))
-    
-#     # dictionary of different types of data for different tardigrades
-#     individual_data = {} # keyed on group
-    
-#     for group in groups:
-        
-#         if group not in individual_data.keys():
-#             individual_data[group] = {} # keyed on tardigrade
-        
-#         for individual in individuals:
-#             individual_data[group][individual] = {} # keyed on data type
-    
-#     # go through speed / size and get the things
-    
-#     # go through each parameter that is in the dataframe in get info for each clip and individual
-#     for parameter in parameters:
-    
-#         # go through each group   
-#         for i, group in enumerate(groups):
-
-#             # which dataframe are we looking at?
-#             df = dataframes[i]
-
-#             # which size & speed dictionary do we need?
-#             size_speed = size_speed_dictionaries[i]
-
-#             # get clips in df
-#             clips = np.unique(df['clip'])
-
-#             # go through each clip
-#             for clip in clips:
-
-#                 # get individual from clip name
-#                 individual = int(individualFromClipname(clip))
-
-#                 # get data from size_speed
-#                 if parameter in size_speed[clip].keys():
-#                     # some of this data does not exist
-#                     # for example, some of the individuals do not have speed
-#                     data_to_plot = size_speed[clip][parameter]
-                    
-#                 elif parameter == 'gait_efficiency':
-#                     # gait efficiency = distance traveled per step
-#                     # if speed = distance / time ... and step is time / stance (i.e. stance_time)
-#                     # Then efficiency (distance / step) = speed * stance_time
-#                     speed = size_speed[clip]['critter_speed']
-#                     data_from_clip = df[df['clip'] == clip]
-#                     gait_cycle = data_from_clip[data_from_clip['ref_leg'].isin(legs)]['stance_time']
-#                     try: # some individauls lack measurements for speed
-#                         data_to_plot = np.mean(speed) * np.mean(gait_cycle)
-#                     except: 
-#                         print('No speed for ' + clip + ', so no gait efficiency')
-#                         data_to_plot = False
-                    
-#                 else:
-#                     # get data from dataframe
-#                     data_from_clip = df[df['clip'] == clip]
-#                     data_to_plot = data_from_clip[data_from_clip['ref_leg'].isin(legs)][parameter]
-                
-#                 # need to check if there's any data before adding it to dictionary
-#                 try:
-#                     mean_data_to_plot = np.mean(data_to_plot)
-#                 except:
-#                     print('no ' + parameter + ' for ' + clip)
-#                 else:
-#                     # add to individual_data for this indvidual
-#                     if parameter in individual_data[group][individual].keys():
-#                         individual_data[group][individual][parameter].append(mean_data_to_plot)
-#                     else:
-#                         individual_data[group][individual][parameter] = [mean_data_to_plot]
-        
-#     # done with groups ... return individual data
-#     return individual_data
-
-# def paired_comparison_plot(parameters, paired_data_for_parameters, groups=[]):
-     
-#     # set up a figure
-#     num_parameters = len(parameters)
-    
-#     max_plots_in_row = 4
-#     if num_parameters % max_plots_in_row == 0:
-#         num_rows = int(num_parameters / max_plots_in_row)
-#         num_cols = max_plots_in_row
-#     else: 
-#         num_rows = int(num_parameters/max_plots_in_row) + 1
-#         num_cols = max_plots_in_row     
-    
-#     f,axes = plt.subplots(num_rows, num_cols, figsize = (14,3 * num_rows), constrained_layout = True)
-#     plot_colors = plotStyles.getPlotStyles()['plot_colors']
-#     ms = 50 # marker size
-#     fs = 14 # fontsize
-#     mean_linewidth = 5
-#     mean_line_offset = 0.05
-#     connector_linewidth = 2
-    
-#     if len(groups) == 0:
-#         groups = sorted(paired_data_for_parameters.keys())
-#     elif len(groups) > 2:
-#         print('Can only compare 2 groups!')
-#         return 
-#     else:
-#         for group in groups:
-#             if group not in paired_data_for_parameters.keys():
-#                 print('No ' + group + ' in paired_data_for_parameters!')
-#                 return
-    
-#     num_individuals = len(paired_data_for_parameters[groups[0]].keys())
-#     connector_xcoords = np.zeros((num_individuals,2))
-#     connector_xcoords[:,1] = 1
-    
-#     for p, parameter in enumerate(parameters):
-        
-#         connector_ycoords = np.zeros((num_individuals,2))
-        
-#         # go through each group
-#         for g, group in enumerate(groups):                
-            
-#             # go through each individual
-#             for t, individual in enumerate(paired_data_for_parameters[group].keys()):
-                
-#                 # scatter plot of values for each tardigrade, with appropriate color
-#                 y_data = paired_data_for_parameters[group][individual][parameter]
-#                 x_data = [g] * len(y_data)
-#                 f.axes[p].scatter(x_data, y_data, s = ms, c = plot_colors[individual], alpha = 0.1)
-                
-#                 # horizontal line at mean value of data
-#                 mean_val = np.mean(y_data)
-                
-#                 # homemade error bar . . . 
-#                 y_err = sem(y_data)
-#                 f.axes[p].plot([g,g],[mean_val-y_err, mean_val+y_err],
-#                               linewidth = mean_linewidth-1, color = plot_colors[individual])
-                
-#                 if p == 0 and g == 0:
-#                     f.axes[p].plot([g-mean_line_offset, g+mean_line_offset], [mean_val, mean_val],
-#                             linewidth = mean_linewidth, color = plot_colors[individual],
-#                                    label = '# ' + str(individual))
-#                 else:
-#                     f.axes[p].plot([g-mean_line_offset, g+mean_line_offset], [mean_val, mean_val],
-#                             linewidth = mean_linewidth, color = plot_colors[individual])
-                
-#                 # update coordinate for a line connecting means
-#                 connector_ycoords[t][g] = mean_val
-                
-#             if p == 0:
-#                 # add legend to axis
-#                 f.axes[p].legend(fontsize = fs)
-        
-#         # done with parameter, plot line connecting means for each individual
-#         for r, ycoords in enumerate(connector_ycoords):
-#             col = plot_colors[r+1]
-#             f.axes[p].plot(connector_xcoords[r,:], ycoords, color = col, linewidth = connector_linewidth)
-    
-#     for i, parameter in enumerate(parameters):
-#         f.axes[i].set_ylabel(parameters[i].replace('_',' '), fontsize = fs)
-#         f.axes[i].set_xlim([-0.5, 1.5])
-#         f.axes[i].set_xticks([0,1],[group.replace('_', ' ') for group in groups], fontsize = fs)
-        
-#     if len(parameters) < len(f.axes):
-#         empty_axes = f.axes[len(parameters):]
-#         for ax in empty_axes:
-#             ax.axis('off')
-    
-#     plt.show()
-
-# # format colors of a boxplot object
-# def formatBoxPlots(bp, boxColors=[], medianColors=[], flierColors=[]):
-    
-#     # if no colors specified
-#     if len(boxColors) == 0:
-#         boxColors = ['tab:blue'] * len(bp['boxes'])
-#         medianColors = ['white'] * len(bp['boxes'])
-#         flierColors = ['lightsteelblue'] * len(bp['boxes'])
-#     elif len(boxColors) == 1:
-#         boxColors = boxColors * len(bp['boxes'])
-#         medianColors = medianColors * len(bp['boxes'])
-#         flierColors = flierColors * len(bp['boxes'])
-        
-#     baseWidth = 2
-#     a = 1 # alpha
-    
-#     # boxes
-#     for n,box in enumerate(bp['boxes']):
-#         box.set( color=boxColors[n], linewidth=baseWidth, alpha=a)
-
-#     # medians
-#     for n,med in enumerate(bp['medians']):
-#         med.set( color=medianColors[n], linewidth=baseWidth)
-
-#     bdupes=[]
-#     for i in boxColors:
-#         bdupes.extend([i,i])
-
-#     boxColors = bdupes
-#     # whiskers
-#     for n,whisk in enumerate(bp['whiskers']):
-#         #whisk.set( color=(0.1,0.1,0.1), linewidth=2, alpha = 0.5)
-#         whisk.set( color=boxColors[n], linewidth=baseWidth, alpha = a)
-
-#     # caps
-#     for n,cap in enumerate(bp['caps']):
-#         cap.set( color=boxColors[n], linewidth=baseWidth, alpha = a)
-        
-#     # fliers
-#     for n, flier in enumerate(bp['fliers']): 
-#         flier.set(marker ='.', color = flierColors[n], alpha = a) 
-
-#     return bp
-
-# # single violin plot (by seaborn) with POINTS from dataframe column
-# def singleViolinPoints(ax,df,col,vcolor='tab:blue',vwidth=0.8,medsize=0,
-#                        pointcolor='lightsteelblue',pointsize=3,pointjitter=0.05,box=False):
-    
-#     if box == True:
-#         vinner = 'box'
-#     else:
-#         vinner = None # or 'box'
-    
-#     d = df[col].values
-#     ax = sns.violinplot(d,ax=ax,inner=vinner,width=vwidth,color=vcolor) 
-    
-#     if box == True: # rearrange so box on top
-#         for artist in ax.lines:
-#             artist.set_zorder(10)
-#         for artist in ax.findobj(PathCollection):
-#             artist.set_zorder(11)
-    
-#     if medsize > 0: # plot a larger median point
-#         median_d = np.median(d)
-#         plt.plot(0,median_d,marker='o',markersize=medsize,color='white',zorder=12)
-    
-#     ax = sns.stripplot(d,ax=ax,jitter=pointjitter,
-#                        color=pointcolor,size=pointsize)
-#     ax.set_ylabel(col)
-#     ax.set_xticks([])
-    
-#     return ax 
-
-# # single violin plot (with inner boxplot) from dataframe column
-# def singleViolinBox(ax,df,col,scatter=False):
-    
-#     # collect data
-#     data_to_plot = df[col].values
-#     data_to_plot = omitNan(data_to_plot)
-    
-#     violin = ax.violinplot(data_to_plot, widths=0.3,
-#                          showmeans=False, showextrema=False)
-      
-#     for pc in violin['bodies']:
-#         pc.set_facecolor('lightsteelblue')
-#         pc.set_edgecolor('black')
-#         pc.set_alpha(1)
-    
-#     # add scatter over the violin
-#     if scatter:
-#         a = 0.7 # alpha
-#         sz = 4 # size
-#         sc = 'w' # [ 0.76, 0.86, 0.85 ] # 'k' 'w' # marker color
-#         ji = 0.02 # jitter around midline
-#         xScatter = np.random.normal(1, ji, size=len(data_to_plot))
-#         ax.scatter(xScatter, data_to_plot, s=sz, facecolors=sc, edgecolors=None , alpha = a, zorder = 2)
-    
-#     # homemade box plot
-#     q1, median, q3 = np.percentile(data_to_plot, [25, 50, 75])
-#     vals = np.sort(data_to_plot)
-    
-#     upper_adjacent_value = q3 + (q3 - q1) * 1.5
-#     upper_adjacent_value = np.clip(upper_adjacent_value, q3, vals[-1])
-
-#     lower_adjacent_value = q1 - (q3 - q1) * 1.5
-#     lower_adjacent_value = np.clip(lower_adjacent_value, vals[0], q1)
-    
-#     whisk_min, whisk_max = lower_adjacent_value, upper_adjacent_value
-#     ax.vlines(1, whisk_min, whisk_max, color='k', linestyle='-', lw=1)
-#     ax.vlines(1, q1, q3, color='k', linestyle='-', lw=8)
-#     ax.plot(1,median,'sw',markersize=5)
-    
-#     # add axes labels
-#     ax.set_ylabel(col, fontsize=12)
-#     ax.set_xticks([])
-    
-#     ax.set_facecolor('w') # 'lightgray' or 'white'
-#     ax.set_xlim([0.7,1.3])
-    
-#     return ax
-
-# # single boxplot from a dataframe column
-# def singleBoxplot(ax,df,col,sz=30):
-    
-#     # collect data
-#     data_to_plot = df[col].values
-#     data_to_plot = omitNan(data_to_plot)
-    
-#     # make boxplot
-#     bp = ax.boxplot(data_to_plot, patch_artist=True, showfliers=False)
-    
-#     # change boxplot colors
-#     # boxcolor, mediancolors, fliercolors
-#     # bp = gaitFunctions.formatBoxPlots(bp, ['tab:blue'], ['white'], ['lightsteelblue']) 
-# #     bp = gaitFunctions.formatBoxPlots(bp, [[0,0,0.384]] , ['lightgrey'],  ['lightsteelblue'])
-# #     bp = gaitFunctions.formatBoxPlots(bp, ['forestgreen'], ['whitesmoke'], ['yellowgreen'])
-#     bp = formatBoxPlots(bp, ['black'], ['whitesmoke'], ['dimgrey'])
-
-#     # add scatter over the boxplot
-#     a = 0.7 # alpha
-#     sc = 'silver' # [ 0.76, 0.86, 0.85 ] # 'k' 'w' # marker color
-#     ji = 0.02 # jitter around midline
-#     xScatter = np.random.normal(1, ji, size=len(data_to_plot))
-#     ax.scatter(xScatter, data_to_plot, s=sz, facecolors=sc, edgecolors=None , alpha = a, zorder = 2)
-    
-#     # add axes labels
-#     ax.set_ylabel(col, fontsize=12)
-#     ax.set_xticks([])
-    
-#     ax.set_facecolor('w') # 'lightgray' or 'white'
-#     ax.set_xlim([0.7,1.3])
-    
-#     return ax
-
-# # black and white boxplot
-# def bw_boxplot(bp):
-#     for box in bp['boxes']:
-#         box.set(color ='k', linewidth = 2, linestyle ="-")
-
-#     for whisker in bp['whiskers']:
-#         whisker.set(color ='k', linewidth = 2, linestyle ="-")
-
-#     for cap in bp['caps']:
-#         cap.set(color ='k', linewidth = 2)
-
-#     # changing color and linewidth of medians
-#     for median in bp['medians']:
-#         median.set(color ='k', linewidth = 2)
-
-#     # changing style of fliers
-#     for flier in bp['fliers']:
-#         flier.set(marker ='.', color ='#e7298a', alpha = 0.5)
-        
-#     return bp
-
-# def adjust_lightness(color, amount=0.5):
-#     '''
-#     INPUT PARAMETERS
-#     color = color (hex or RGBA)
-#     amount = how much to lighten (>1) or darken (<1) color
-    
-#     RETURNS
-#     a lighter or darker version of the input color
-#     '''
-    
-#     try:
-#         c = mc.cnames[color]
-#     except:
-#         c = color
-#     c = colorsys.rgb_to_hls(*mc.to_rgb(c))
-#     return colorsys.hls_to_rgb(c[0], max(0, min(1, amount * c[1])), c[2])
-
-# def colorViolinPlot(ax,data,colors,labels,inner='box',medsize=5,vwidth=0.8,pointcolor=None,
-#                     pointsize=3,pointjitter=0.03):
-    
-#     violins = ax.violinplot(data, widths=vwidth, showmeans=False, showextrema=False)
-    
-#     # update colors of violins
-#     for i,pc in enumerate(violins['bodies']):
-#         pc.set_facecolor(colors[i])
-#         pc.set_edgecolor('black')
-#         pc.set_alpha(1)
-        
-#     # add scatter
-#     if pointcolor is not None:
-#         for i, d in enumerate(data):
-#             xScatter = np.random.normal(i+1, pointjitter, size=len(d))
-#             ax.scatter(xScatter, d, s=pointsize, facecolors=pointcolor, edgecolors=None, zorder = 2)
-    
-#     # homemade box plot
-#     if inner == 'box':
-#         boxcol = 'black'
-#         medcol = 'white'
-#         for i, d in enumerate(data):
-#             q1, median, q3 = np.percentile(d, [25, 50, 75])
-#             vals = np.sort(d)
-
-#             upper_adjacent_value = q3 + (q3 - q1) * 1.5
-#             upper_adjacent_value = np.clip(upper_adjacent_value, q3, vals[-1])
-
-#             lower_adjacent_value = q1 - (q3 - q1) * 1.5
-#             lower_adjacent_value = np.clip(lower_adjacent_value, vals[0], q1)
-
-#             whisk_min, whisk_max = lower_adjacent_value, upper_adjacent_value
-#             ax.vlines(i+1, whisk_min, whisk_max, color=boxcol, linestyle='-', lw=1)
-#             ax.vlines(i+1, q1, q3, color=boxcol, linestyle='-', lw=8)
-#             ax.plot(i+1,median,marker='s',color=medcol,markersize=medsize)
-    
-#     # x axis label
-#     ax.set_xticks(np.arange(len(data)) + 1, labels)
-    
-#     return ax
-
-# def colorBoxplot(ax,data_to_plot,plot_colors,labels,sz=10,color_adjust=1.6):
-    
-#     '''
-#     INPUT PARAMETERS:
-#     ax = matplotlib axis
-#     data_to_plot = matrix, each column ==> a separate boxplot
-#     plot_colors = list, each element = color for boxplot
-#     sz = size of scattered points over each boxplot
-#     color_adjust = how much to lighten (>1) or darken (<1) plot color to plot scatter points
-    
-#     RETURNS
-#     ax, bp
-#     '''
-
-#     boxwidths = 0.7
-#     ji = 0.1 * boxwidths
-
-#     a = 0.7 # alpha for scatter
-    
-#     bp = ax.boxplot(data_to_plot, patch_artist=True, showfliers=False, widths=0.7)
-    
-#     for n, box in enumerate(bp['boxes']):
-        
-#         box.set(color=plot_colors[n], linewidth=2, alpha=a)
-#         lighter_color = adjust_lightness(plot_colors[n],color_adjust)
-
-#         # add scatter over the boxplot
-#         sc = lighter_color 
-#         xScatter = np.random.normal(n+1, ji, size=len(data_to_plot[n]))
-#         ax.scatter(xScatter, data_to_plot[n], s=sz, facecolors=sc, edgecolors=None , alpha = a, zorder = 2)
-        
-#     for n,med in enumerate(bp['medians']):
-#         med.set( color='white', linewidth=2)
-
-#     ax.set_xticks(np.arange(len(labels))+1, labels)
-    
-#     ax.set_facecolor('w') # 'lightgray' or 'white'
-# #     ax.set_xlim([0.85,1.15])
-    
-#     return ax, bp
-
-
-# def pairwiseStats(pair,testtype='pair'):
-    
-#     if testtype == 'kw':
-#         kruskal = stats.kruskal(pair[0],pair[1])
-#         test='Kruskal-Wallis'
-#         pval = kruskal.pvalue
-#         return pval,test
-
-#     # shapiro ... test for normal distribution!
-#     # the shapiro statistic tends to be 'high' (close to 1) ... 
-#     # when samples are drawn from a normal distribution 
-#     normal_distribution = True
-#     shapiro_threshold = 0.9
-#     for d in pair:
-#         shapiro = stats.shapiro(d)
-#         if shapiro.statistic < shapiro_threshold:
-#             normal_distribution = False
-#             # print('Shapiro stat',np.round(shapiro.statistic,2),'p-val',np.round(shapiro.pvalue,2))
-
-#     # levene ... test for equal variance!
-#     # The value of the statistic tends to be high when there is a large difference in variances.
-#     # if p value is 'small' the variances of the groups may not be equal
-#     equal_variance = True
-#     levene = stats.levene(pair[0],pair[1])
-#     # print('Levene stat',np.round(levene.statistic,2),'p-val',np.round(levene.pvalue,2))
-#     levene_threshold = 0.1
-#     if levene.pvalue < levene_threshold:
-#         equal_variance = False
-        
-#     if normal_distribution and equal_variance: # run a t-test
-#         test = 'T-test'
-#         ttest = stats.ttest_ind(pair[0],pair[1])
-#         pval = ttest.pvalue
-#     else:
-#         test = 'Mann-Whitney U'
-#         mwu = stats.mannwhitneyu(pair[0],pair[1])
-#         pval = mwu.pvalue
-    
-#     return pval, test
-
-    
-# def whichExcelHaveSteps():
-#     xls = glob.glob('*xlsx')
-#     flist = []
-
-#     for x in xls:
-        
-#         xl = pd.ExcelFile(x)
-#         sheets = xl.sheet_names
-#         for sheet in sheets:
-#             if 'steptracking' in sheet:
-#                 if x not in flist:
-#                     flist.append(x)
-
-#     return sorted(flist)
-
-
-##### GRAVEYARD
-
-# def get_leg_list(num_legs, leg_order = 'default'):
-    
-#     one_side = int(num_legs/2)
-#     leg_list = []
-    
-#     if leg_order == 'rightleft':
-#         # order is back to front left, then front to back right
-#         for i in np.arange(one_side, 0, -1):
-#             leg_list.append('R' + str(i))
-#         for i in np.arange(1,one_side+1):
-#             leg_list.append('L' + str(i))
-#     elif leg_order == 'leftright':
-#         # order is back to front right, then front to back left
-#         for i in np.arange(one_side, 0, -1):
-#             leg_list.append('L' + str(i))
-#         for i in np.arange(1,one_side+1):
-#             leg_list.append('R' + str(i))
-#     else:
-#         # order = left,right front to back
-#         for i in np.arange(1,one_side+1):
-#             leg_list.append('L' + str(i))
-#             leg_list.append('R' + str(i))
-    
-#     return leg_list
-
-# def makeMovieFromImages(searchterm, fps, outfile):
-# THIS IS DUPLICATED IN makeMovieFromImages.py
-#     # needs ffmpeg installed
-#     cmd1 = "ffmpeg -f image2 -r "
-#     # fps
-#     cmd2 = " -pattern_type glob -i '"
-#     # searchterm
-#     cmd3 = "' -pix_fmt yuv420p -crf 20 "
-#     # outfile
-    
-#     cmd = cmd1 + str(fps) + cmd2 + searchterm + cmd3 + outfile
-#     print(cmd)
-
-# def getSwingOffsets(step_df): # used by combineclips but I do not ever use this offset info
-
-#     # Can use swingTimingProportions to get swing->swing or stance->swing or stance->stance offsets
-#     # for *any* pair of legs ...
-    
-#     jnk = [] # for speeds
-    
-#     anterior_offsets = []
-#     opposite_offsets_lateral = []
-#     opposite_offsets_rear = []
-    
-#     n_anterior_offsets = []
-#     n_opposite_offsets_lateral = []
-#     n_opposite_offsets_rear = []
-     
-#     cruising = step_df[step_df['cruising_during_step'] == True]
-#     lateral_legs = get_leg_combos()[0]['legs_lateral'] # ['L3', 'L2', 'L1', 'R1', 'R2', 'R3']
-#     opposite_lateral = ['R3','R2','R1','L1','L2','L3']
-#     rear_legs = get_leg_combos()[0]['rear'] # ['R4','L4']
-#     opposite_rear = ['L4','R4']
-#     three_two_legs = ['R3','L3','R2','L2']
-#     two_one_legs = ['R2','L2','R1','L1']
-    
-#     anterior_legs = dict(zip(three_two_legs, two_one_legs))
-#     opposite_lateral_legs = dict(zip(lateral_legs, opposite_lateral))
-#     opposite_rear_legs = dict(zip(rear_legs, opposite_rear))
-    
-#     # swingTimingProportions(offsets, proportions, speeds, step_df, ref_leg, comp_leg, comp_type = 'swingswing')
-    
-#     # working
-#     # get anterior offsets and normalized anterior offsets of lateral legs
-#     for ref_leg in three_two_legs:
-#         comp_leg = anterior_legs[ref_leg]
-#         anterior_offsets, n_anterior_offsets, jnk = swingTimingProportions(anterior_offsets,
-#                                                                            n_anterior_offsets,
-#                                                                            jnk,
-#                                                                            cruising,
-#                                                                            ref_leg,
-#                                                                            comp_leg,
-#                                                                            'swingswing')
-    
-#     # get opposite offsets and normalized opposite offsets of lateral legs
-#     for ref_leg in three_two_legs:
-#         comp_leg = opposite_lateral_legs[ref_leg]
-#         opposite_offsets_lateral, n_opposite_offsets_lateral, jnk = swingTimingProportions(opposite_offsets_lateral,
-#                                                                            n_opposite_offsets_lateral,
-#                                                                            jnk,
-#                                                                            cruising,
-#                                                                            ref_leg,
-#                                                                            comp_leg,
-#                                                                            'swingswing')
-        
-#     # get opposite offsets and normalized opposite offsets of rear legs
-#     for ref_leg in rear_legs:
-#         comp_leg = opposite_rear_legs[ref_leg]
-#         opposite_offsets_rear, n_opposite_offsets_rear, jnk = swingTimingProportions(opposite_offsets_rear,
-#                                                                            n_opposite_offsets_rear,
-#                                                                            jnk,
-#                                                                            cruising,
-#                                                                            ref_leg,
-#                                                                            comp_leg,
-#                                                                            'swingswing')
-                                                            
-#     return anterior_offsets, opposite_offsets_lateral, opposite_offsets_rear, n_anterior_offsets, n_opposite_offsets_lateral, n_opposite_offsets_rear
-
-
-# def save_stance_figures(movie_file, up_down_times):
-#     legs = get_leg_combos()[0]['legs_all']
-#     for x in ['stance', 'swing']:
-#         box_data, f, a = plot_stance(up_down_times, legs, x, False)
-#         fname = movie_file.split('.')[0] + x + '_plot.png'
-#         plt.savefig(fname)
-
-# # def save_leg_figures(movie_file, up_down_times, video_end):
-# #     leg_combos = get_leg_combos()
-# #     for legs in leg_combos.keys():
-# #         f, a = plot_legs(up_down_times, leg_combos[legs], video_end, False)
-# #         figname = movie_file.split('.')[0] + '_' + '_'.join(leg_combos[legs]) + '.png'
-# #         plt.savefig(figname)
-
-
-# # stats from boxplot data ... older, see above
-# def statsFromBoxData(boxData,statTest,printout=True):
-#     pvals = []
-
-#     for i in range(len(boxData)):
-#         for j in range(i+1,len(boxData)):
-#             if statTest in ['k','kruskal','kruskalwallis','kw']:
-#                 _,p = stats.kruskal(boxData[i],boxData[j])
-#                 test_type = 'Kruskal-Wallis'
-#                 pvals.append(p)
-#             if statTest in ['t','tt','ttest']:
-#                 _,p = stats.ttest_ind(boxData[i],boxData[j])
-#                 test_type = 'ttest-ind'
-#                 pvals.append(p)
-#             # MORE STAT TESTS?
-#             if printout:
-#                 print('%i vs. %i: %1.3f ' % (i+1,j+1,p) + ' by ' + test_type)
-#     print('')
-
-#     return pvals
-
-# def getSwingingLegs(gait_df): # consider moving to graveyard
-
-#     num_frames = len(gait_df.frametimes.values)
-#     up_legs = np.empty(num_frames, dtype = None)
-#     have_uplegs = False
-
-#     '''
-#     The columns 'swinging_lateral' and 'swinging_rear' are deprecated 
-#     after making code generally applicable to all organisms (not just tardigrades)
-
-#     The gait_styles sheet should just have a column labeled 'swinging_leg'
-#     '''
-
-#     if 'swinging_leg' in gait_df.columns:
-#         up_legs = gait_df.swinging_leg.values
-#         up_legs = replaceNanNone(up_legs)
-#         have_uplegs = True
-
-#     if 'swinging_lateral' in gait_df.columns:
-#         lateral_uplegs = gait_df.swinging_lateral.values
-#         lateral_uplegs = replaceNanNone(lateral_uplegs)
-#         if have_uplegs:
-#             for i, swings in enumerate(lateral_uplegs):
-#                 if swings != 'no data' and swings != '':
-#                     if up_legs[i] == '':
-#                         up_legs[i] = swings
-#                     else:
-#                         up_legs[i] = up_legs[i] + '_' + swings
-#         else:
-#             up_legs = lateral_uplegs
-#             have_uplegs = True
-
-#     if 'swinging_rear' in gait_df.columns:
-#         rear_uplegs = gait_df.swinging_rear.values
-#         rear_uplegs = replaceNanNone(rear_uplegs)
-#         if have_uplegs:
-#             for i, swings in enumerate(rear_uplegs):
-#                 if swings != 'no data' and swings != '':
-#                     if up_legs[i] == '':
-#                         up_legs[i] = swings
-#                     else:
-#                         up_legs[i] = up_legs[i] + '_' + swings
-#         else:
-#             up_legs = rear_uplegs
-#     return up_legs
-
-# def boxScatterParams():
-#     alpha = 0.5 # scatter alpha
-#     scatter_color = 'slategray' # scatter color
-#     scatter_size = 20 # scatter size
-#     jitter = 0.02
-#     return alpha, scatter_color, scatter_size, jitter
+#### Stats and box plots (compareGroups.py, comparison plots notebook)
+
+def formatBoxPlots(bp, boxColors=[], medianColors=[], flierColors=[]):
+    '''
+    color a matplotlib boxplot (made with patch_artist=True). Give one color to use for
+    every box, or one color per box.
+    '''
+    num_boxes = len(bp['boxes'])
+    if len(boxColors) == 0:
+        boxColors, medianColors, flierColors = ['tab:blue'], ['white'], ['lightsteelblue']
+    if len(boxColors) == 1:
+        boxColors, medianColors, flierColors = (boxColors * num_boxes, medianColors * num_boxes,
+                                                flierColors * num_boxes)
+    width = 2
+    for n, box in enumerate(bp['boxes']):
+        box.set(color=boxColors[n], linewidth=width)
+    for n, median in enumerate(bp['medians']):
+        median.set(color=medianColors[n], linewidth=width)
+    two_per_box = [c for c in boxColors for _ in range(2)]  # two whiskers and two caps per box
+    for n, whisker in enumerate(bp['whiskers']):
+        whisker.set(color=two_per_box[n], linewidth=width)
+    for n, cap in enumerate(bp['caps']):
+        cap.set(color=two_per_box[n], linewidth=width)
+    for n, flier in enumerate(bp['fliers']):
+        flier.set(marker='.', color=flierColors[n])
+    return bp
+
+def statsFromBoxData(boxData, statTest, printout=True):
+    '''
+    p values comparing each pair of groups in boxData (a list of arrays):
+    statTest 'kw' = Kruskal-Wallis, 't' = t-test (independent samples)
+    '''
+    pvals = []
+    for i in range(len(boxData)):
+        for j in range(i + 1, len(boxData)):
+            if statTest in ['k', 'kruskal', 'kruskalwallis', 'kw']:
+                p = stats.kruskal(boxData[i], boxData[j]).pvalue
+                test_type = 'Kruskal-Wallis'
+            elif statTest in ['t', 'tt', 'ttest']:
+                p = stats.ttest_ind(boxData[i], boxData[j]).pvalue
+                test_type = 't-test (independent)'
+            else:
+                sys.exit('Unknown test: ' + str(statTest) + " (use 'kw' or 't')")
+            pvals.append(p)
+            if printout:
+                print('%i vs. %i: %1.3f by %s' % (i + 1, j + 1, p, test_type))
+    if printout:
+        print('')
+    return pvals
+
+def pairwiseStats(pair, testtype='pair'):
+    '''
+    p value comparing two groups: (p value, name of the test)
+    testtype 'kw' = Kruskal-Wallis. Otherwise: a t-test if both groups look normally
+    distributed (Shapiro-Wilk statistic at least 0.9) with similar variances (Levene p at
+    least 0.1), or else a Mann-Whitney U test.
+    '''
+    if testtype == 'kw':
+        return stats.kruskal(pair[0], pair[1]).pvalue, 'Kruskal-Wallis'
+    normal = all(stats.shapiro(d).statistic >= 0.9 for d in pair)
+    equal_variance = stats.levene(pair[0], pair[1]).pvalue >= 0.1
+    if normal and equal_variance:
+        return stats.ttest_ind(pair[0], pair[1]).pvalue, 'T-test'
+    return stats.mannwhitneyu(pair[0], pair[1]).pvalue, 'Mann-Whitney U'

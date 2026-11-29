@@ -9,7 +9,7 @@ The code takes videos of walking animals (mostly tardigrades, plus insects, tetr
 Two scripts do the actual tracking:
 
 - **autoTracker.py** tracks the whole animal automatically. It finds the animal in every frame by subtracting the background.
-- **frameStepper.py** tracks the legs by hand. You step through frames and press a key each time a foot touches down or lifts up.
+- **frameStepper.py** tracks the legs by hand. You step through frames (shown rotated head-up and zoomed in) and press a key each time a foot touches down or lifts up.
 
 Everything else prepares the video for those two scripts, analyzes what they record, or makes plots and movies.
 
@@ -45,24 +45,51 @@ The easiest way to run it is **trackBatch.py** (`python trackBatch.py` in the fo
 - **Problems:** if a clip fails, or its movie file can't be read, the batch carries on. A summary at the end lists any problems, and every run is recorded in `trackBatch_log.txt`. Ctrl-C stops the batch and goes back to the menu.
 - **One-off tools:** **8** (frameStepper) asks for one clip. **p** opens plotClip for every analyzed clip in one window.
 
-| # | Script | What it does |
+| key | Script | What it does |
 | --- | --- | --- |
-| 1 | timeStamper | For each raw video, creates the Excel file and a copy of the video with the time stamped on each frame. Moves the files into `original_videos/` and `timestamped_videos/`. **You then watch the time-stamped video and type clip start/end times into the 'clip times' sheet, plus a 'nice image' time to use for measurement.** |
-| 2 | splitMovie | Cuts the clips out of each original video. Drops clips shorter than 2.5 s and runs initializeClip on each one. Skips any video that has only one clip. |
-| 3 | grabCritter | Optional. Opens the 'nice' frame, asks you to draw a line from tail to head, then rotates and crops the image. Saves it to `cropped_images/` with the body length (µm) in the filename. |
-| 4 | autoTracker (+ analyzeTrack) | Automatic whole-animal tracking (details below). trackBatch runs analyzeTrack immediately afterward. |
-| 5 | batchclipManualMeasurements | Manual length and width measurement, stored in `path_stats`. |
-| 6 | analyzeTrack | Smooths the path (filtfilt) and works out speed, bearing, stops, turns, cruise bouts and the explore index. Default thresholds: a **stop** is moving less than 0.03 body lengths in 0.3 s (from 0.1 body lengths/s); a **turn** is a change of at least 28° in 0.3 s; a **cruise bout** is at least 3 s with no stop or turn. Asks for a scale (from a micrometer image, a `*scale.txt` file, or typed in) the first time. Cruising can be defined for a **group** of animals (below). |
-| 7 | plotClip | All plots for a clip in **one window**. Click the buttons on the left or press **1–9, 0** to change the plot, and use **←/→** or the buttons to move between clips. **s** saves the current plot and **a** saves all of them, to `plots/<clip>_<plot>.png`. Run `python plotClip.py` to browse every tracked clip in the folder, or `python plotClip.py all save` to save every plot for every clip without opening a window. Plots that need step data are greyed out until you've run frameStepper and analyzeSteps. |
-| 8 | clickerTracker | Fallback when autoTracker fails: you click the animal every Nth frame and it fills in the frames between. |
-| 9 | frameStepper | Manual leg tracking (details below). |
-| 10 | analyzeSteps | Turns up/down times into step kinematics and gait styles. |
+| 1 | clipMarker | Marks the clips in each raw video and cuts them (details below). Makes the Excel file, moves the video to `original_videos/`, then runs splitMovie. |
+| 2 | splitMovie | Cuts the clips out of each original video, using the 'clip times' sheet of its Excel file in `original_videos/`. Drops clips shorter than 2.5 s and runs initializeClip on each one. Skips a video that has only one clip in a timeStamper file (usually means the times weren't typed in yet); clipMarker cuts single clips. |
+| t | timeStamper | The old way: makes the Excel file and a copy of the video with the time stamped on each frame, in `original_videos/` and `timestamped_videos/`. You then watch the time-stamped video, type clip start/end times into the 'clip times' sheet, and run splitMovie. |
+| 3 | autoTracker (+ analyzeTrack) | Automatic whole-animal tracking (details below). analyzeTrack runs automatically afterward. |
+| 4 | clickerTracker | Fallback when autoTracker fails: you click the animal every Nth frame and it fills in the frames between. |
+| 5 | analyzeTrack | Smooths the path (filtfilt) and works out speed, bearing, stops, turns, cruise bouts and the explore index. Default thresholds: a **stop** is moving less than 0.03 body lengths in 0.3 s (from 0.1 body lengths/s); a **turn** is a change of at least 28° in 0.3 s; a **cruise bout** is at least 3 s with no stop or turn. **% cruising** is the percentage of frames that are in cruise bouts (combineClips pools these over all of an individual's clips). Asks for a scale (from a micrometer image, a `*scale.txt` file, or typed in) the first time. Cruising can be defined for a **group** of animals (below). |
+| 6 | manual sizer (batchclipManualMeasurements) | Measures the animal by hand on **one automatically chosen frame per clip**. The frame is chosen from the tracking data: tracking ok and away from the edges; length near the animal's longest in the clip (within 10% of the 95th percentile); outline filling its bounding box (straight, not curled); near the centre. The frame is shown **zoomed in** on the animal. Drag a line for the length and press Enter, then do the same for the width (**r** = redo, **s** = skip the clip). Results go into `manual length (pixels)` and `manual width (pixels)` in `path_stats`, in full-size pixels. The frame is saved as `measured_frames/<clip>_measured_frame.png`, with a close-up showing your lines in `<clip>_measured_lines.png`. Clips tracked by clicking (clickerTracker) use their clicked measurements. |
+| 7 | grabCritter | Optional. Opens a measured frame (from step 6), asks you to draw a line from tail to head, then rotates and crops the image. Saves it to `cropped_images/`. |
+| 8 | frameStepper | Manual leg tracking (details below). |
+| 9 | analyzeSteps | Turns up/down times into step kinematics and gait styles. |
+| p | plotClip | All plots for a clip in **one window**. Click the buttons on the left or press **1–9, 0** to change the plot, and use **←/→** or the buttons to move between clips. **s** saves the current plot and **a** saves all of them, to `plots/<clip>_<plot>.png`. Run `python plotClip.py` to browse every tracked clip in the folder, or `python plotClip.py all save` to save every plot for every clip without opening a window. Plots that need step data are greyed out until you've run frameStepper and analyzeSteps. |
 
 After all the clips are processed:
 
 - **combineClips.py** merges every clip workbook in the folder into one file, with sheets for `path_summaries`, `step_timing`, `step_summaries`, `gait_summaries` and `gait_speeds`.
-- **compareGroups.py** plots comparisons between treatments or individuals from that combined file.
-- **combineCoordination.py** adds coordination measures to the combined file.
+- **compareGroups.py** plots comparisons between treatments or individuals from that combined file: box plots (with Kruskal-Wallis p values for two groups) of any column in path_summaries, step_summaries or gait_summaries; stacked bars of gait styles for each group; and, from step_timing, step parameters, left vs. right, speed vs. step parameters, the coordination heat map (coordination.py) and metachronal lag.
+- **combineCoordination.py** adds a `coordination` sheet to the combined file, one row per individual. combineClips now runs it automatically; run it on its own (`python combineCoordination.py folder_combined.xlsx`) to redo just that sheet.
+  - **Coordinated legs** (L1–L3, R1–R3 in a tardigrade): for every step, the phase offset of the next swing of the leg in front (ipsilateral) and of the opposite leg (contralateral), as a fraction of the step cycle, plus the duty factor. A comparison is recorded only if both the step of the reference leg and the swing of the leg it is compared with are in cruising steps (`cruising_during_step`); the same goes for the special legs. A leg with no usable cruising steps is left out and the other legs are still analyzed. Idealized coordination patterns (ICPs: tripod, tetrapod, wave …) sit on a grid of multiples of 1/(number of coordinated legs). The sheet gives the counts at each grid point, the densest point of the data, the % of steps within 0.15 of it (`% steps near densest point`, formerly 'top icp percentage'), the nearest grid point, and the **3D coordination index** (1 − mean distance to the densest (contralateral, ipsilateral, duty factor) point; duty factor counts as much as each offset, set by `'duty factor weight'` in `coordination.setupParameters`), and the **2D coordination index** (the same from the two offsets only, so it does not depend on speed through duty factor). Both are also given per clip and averaged.
+  - **Special legs** (tardigrade 4th legs): contralateral offset vs. duty factor (consistency index = fraction of steps within 0.15 of the densest point), and the **coordinated swing index**: the fraction of their swings during which the 'coordinated' leg (R3 for L4, L3 for R4) is also swinging for at least 40% of the swing.
+  - The species of each clip comes from the clip's own excel file (identity sheet), so keep the clip files in the folder with the combined file. Steps and per-step values are saved as plain lists of numbers.
+
+
+### Marking clips (clipMarker)
+
+`python clipMarker.py` (choose a video) or `python clipMarker.py movie.mp4`. A clip starts when the stage has been moved and the background is still again, with the animal fully in view. It ends when the animal first touches an edge of the picture, or when the background starts moving again.
+
+**Suggestions.** The first time you open a video, it is read once at small size (about 45 s for a 2-minute video), and the results are saved in `clip_marker_cache/` so opening it again is quick. Two measures find when the background is moving:
+- a big change between the second before and the second after (the stage moved, or the focus changed);
+- slow drift (the stage still settling), lasting at least 8 frames. Shorter blips are flicker or video compression, so they are ignored.
+
+In each still stretch, a suggested clip is a run of frames where the animal is in view and not touching an edge. The animal is the largest thing that differs from that stretch's background, and it must cover at least 0.4% of the picture. Only runs of at least 2.5 s are suggested.
+
+**Checking the clips, one at a time.** Each clip plays from its start and pauses at its end.
+- The banner at the top says which clip you are on and whether it is **checked** (green) or **NOT CHECKED YET** (orange), with the keys you need right now. The video has a matching green or orange border while you are inside a clip, and no border between clips.
+- The timeline has two rows. **stage** (grey) shows when the background is moving. **clips** shows numbered clips: orange = not checked, green = checked, and a blue outline for the clip you are on. The red line is where you are now.
+- **Enter**: the clip is OK. It is marked checked and the next unchecked clip plays.
+- **[** and **]**: move the start or end of the clip to the current frame. (Use the arrow keys first: ← → one frame, ↓ ↑ one second.)
+- **x**: delete the clip (**u** = undo). **a**: add a clip starting here (between clips), then go to its end and press **]**.
+- **n / p**: next or previous clip. **r**: replay this clip. **space**: play or pause. **+ / -**: faster or slower. You can also click or drag on the timeline. **h**: show all the keys.
+
+**When all clips are checked:** **c** cuts the clips (press **y** to confirm). **w** saves the clip times only, so you can cut them later with splitMovie (step 2). **q** quits without saving. Clips shorter than 2.5 s are left out.
+
+The video and its Excel file go to `original_videos/` and then `video_archive/`, and the clips (with their own Excel files) go to `tracking_in_progress/`. If you open a video that already has clip times saved in `original_videos/`, those clips are shown (as checked) instead of the suggestions.
 
 ### Group definition of cruising (analyzeTrack)
 
@@ -77,7 +104,7 @@ After all the clips are processed:
 5. **Cruise speed:** 80% of the mean of the active animals' averages.
 6. **Re-analysis:** every clip is analyzed again with that cruise speed. Speed is measured over the same 0.3 s windows used to find stops.
 
-**Running it:** in trackBatch, choose **6** (analyzeTrack), choose the clips (**a** for the whole folder), then **g**. From the command line, run `python analyzeTrack.py group` in the folder.
+**Running it:** in trackBatch, choose **5** (analyzeTrack), choose the clips (**a** for the whole folder), then **g**. From the command line, run `python analyzeTrack.py group` in the folder.
 
 **What it saves:**
 - **`cruise_speed.txt`:** the cruise speed. Every later analyzeTrack run in that folder uses it, including the automatic run after autoTracker. Delete it to go back to the standard definition.
@@ -90,7 +117,7 @@ If you add clips to the folder later, run the group step again, because the grou
 
 *Rewritten Nov 2026.*
 
-**Run:** `python autoTracker.py clip.mov [threshold|auto] [false] [noanalyze]`, or step 4 in trackBatch.
+**Run:** `python autoTracker.py clip.mov [threshold|auto] [false] [noanalyze]`, or step 3 in trackBatch.
 - `auto` (the default) chooses the pixel threshold from each video; give a number to set it yourself.
 - `false` turns off the playback at the end.
 - `noanalyze` skips analyzeTrack, which otherwise runs automatically after tracking.
@@ -148,64 +175,57 @@ analyzeTrack keeps all of these columns when it adds its own.
 
 ## frameStepper.py, in detail
 
-**Run:** `python frameStepper.py clip.mov [resize%]`, or step 9 in trackBatch, which resizes to 200%. You must run autoTracker and analyzeTrack first, because the script needs the cruise bouts from `path_stats`.
+**Run:** `python frameStepper.py clip.mp4`, or step 8 in trackBatch. Run autoTracker and analyzeTrack first: frameStepper uses the cruise bouts from `path_stats`, and the path and body direction from `pathtracking`.
 
-**Workflow:**
+**How it works:**
 
-1. It looks for a folder of PNG frames: `<clip>*_rotacrop` (rotated and cropped by rotaZoomer, with the animal facing up) first, then `<clip>*_frames` (plain frames). Frame filenames end in the time in ms, and that is where the recorded times come from.
-2. If no folder exists, it asks whether to save frames from the **w**hole movie or only the **c**ruise bouts, and whether to save them **r**otated/cropped or **u**nprocessed.
-3. If there is more than one cruise bout, you choose one. Its data go in the sheet `steptracking_<start>-<end>`, using whole seconds.
-4. You choose a leg from the list of legs not yet tracked, step through the frames, and mark events.
-5. The data are saved after each leg. When all the legs are done, you can redo any of them.
+1. **Which part of the clip.** With one cruise bout, it uses that bout. With several, you choose one, or the whole clip. With none, it uses the whole clip. Data go in the sheet `steptracking_<start>-<end>` (whole seconds).
+2. **Frames.** The frames of the bout are read straight from the movie once (a few seconds) and kept in memory as JPEGs, about 0.5 MB per frame. No folder of PNG frames is made, and old `_frames` / `_rotacrop` folders are not needed any more.
+3. **View.** The animal is shown **rotated head-up and zoomed in**, centred on its smoothed position and turned by its smoothed body direction (`body_bearing`; older clips use `filtered_bearings`). This does on the fly what rotaZoomer used to save to a folder. **v** switches to the whole frame, and **z** changes the zoom (1.2, 0.9, 1.6 or 2.4 body lengths from top to bottom). Both windows fill the screen; on a Retina Mac they are drawn at full resolution (2 pixels per point). If the size is guessed wrong, set it yourself, e.g. `SCREEN_SIZE=1512x982 UI_SCALE=2 python frameStepper.py clip.mp4`.
+4. **One window, always open.** Holding down **n** or **→** scrolls through the frames.
+5. **Step diagram** under the picture: one row per leg, ordered outside to inside to outside (L4 L3 L2 L1 R1 R2 R3 R4); the number beside each leg is the key that chooses it, so keys 1–8 match the legs from left to right. Dark = swing (up), white = stance (down), grey = not tracked yet. The leg you are tracking is outlined in blue, with its marks (green = down, orange = up). A dashed blue line shows where its next event is expected. Click the diagram to go to that time.
+6. **Jumping ahead (j).** After you mark a down, the next up should come about one stance duration later. After an up, the next down should come about one swing duration later. **j** jumps to just before that time (about 20% early), so you only need a few **n** presses to find the exact frame. The expected durations are the median of the ones already marked for this leg. Until the leg has its own, they come from the legs already tracked.
+7. **Saving.** Data are saved when you switch legs, when you press **s**, and when you quit. Earlier data for the bout are loaded, so you can stop and come back, or fix single marks.
 
-**Keys** (click into the image window first):
+**Keys:**
 
 | Key | Action |
 | --- | --- |
-| n / p | next / previous frame |
-| f | forward 5 frames |
+| n  .  → | next frame (hold to scroll) |
+| p  ,  ← | previous frame |
+| f  ↑ / ↓ | forward / back 5 frames |
 | b / e | beginning / end |
-| d | foot **down** (start of stance) |
-| u | foot **up** (start of swing) |
-| x | undo the last d/u |
-| q or Esc | finish this leg |
+| space, [ ] | play / pause, slower / faster (0.1× to 1×) |
+| d | foot **down** at this frame (start of stance) |
+| u | foot **up** at this frame (start of swing) |
+| x | delete the mark at this frame (or the last one added) |
+| j | jump to just before the next expected down or up |
+| 1–8, Tab | choose a leg (Tab = next leg not done yet) |
+| v / z | rotated or whole-frame view / zoom |
+| s, h, q or Esc | save now, show all keys, save and quit |
 
-Pressing d twice in a row (or u twice) is ignored, so the states must alternate. On exit, `qcDownsUps` warns about any up/down sequence that does not alternate. A leg with no marks is saved as down at 0 and up at the end of the clip.
+Downs and ups must alternate. A **d** right after another down (or a **u** right after an up) is refused, with a message saying where the other one is. A leg that never moves: mark **d** on the first frame and **u** on the last.
 
-**Saved format:** two columns, `leg_state` (for example `L1_down`) and `times` (seconds, separated by spaces).
-
-**Known issues (things to improve):**
-
-- A clip with **no cruise bouts** crashes the script, because it tries to split an empty 'cruise bout timing'. The 'track whole movie' branch is never reached. Workaround: `analyzeTrack.main(clip, all_cruise=True)`.
-- If a bout ends at or after the last saved frame, finding the end frame fails with an IndexError. The final frame of each bout is also left out.
-- Sheet names use whole seconds, so two bouts that start and end in the same seconds would overwrite each other.
-- Pressing **p** on the first frame wraps around to the last frame. Pressing **x** with nothing left to undo can crash.
-- Redoing a leg replaces all of its data. There is no way to edit a single step.
-- When data are reloaded, the times are read back as one string, not a list. This only works because the string round-trips unchanged.
-- The window is destroyed and recreated on every keypress, which is slow and flickers.
-- You have to look up every leg in a separate pass through the frames.
+**Saved format:** same as before. Two columns, `leg_state` (for example `L1_down`) and `times` (seconds, separated by spaces, in whole milliseconds).
 
 ## Script inventory
 
 This is based on what imports what and how recently each script was updated. It is not based on records of what you actually run, so check the last group before deleting anything.
 
-**Core pipeline (run through trackBatch):** timeStamper, splitMovie, grabCritter, autoTracker, analyzeTrack, batchclipManualMeasurements, plotClip, clickerTracker, frameStepper, analyzeSteps, plus combineClips and compareGroups.
+**Core pipeline (run through trackBatch):** clipMarker, splitMovie, timeStamper (old way), autoTracker, analyzeTrack, batchclipManualMeasurements, grabCritter, plotClip, clickerTracker, frameStepper, analyzeSteps, plus combineClips and compareGroups.
 
-**Shared libraries (not run directly):** gaitFunctions (about 4,200 lines; almost every script depends on it), initializeClip, plotStyles, measureImage, manualCritterMeasurement, and rotaZoomer (which also runs on its own to make videos where the animal stays fixed).
+**Shared libraries (not run directly):** gaitFunctions (about 2,200 lines, every function in use; almost every script depends on it), initializeClip, plotStyles, windowTools (screen size and text wrapping for the frameStepper and clipMarker windows), measureImage, manualCritterMeasurement, and rotaZoomer (runs on its own to make videos where the animal stays fixed; frameStepper no longer needs its frame folders).
 
 **Newer coordination analysis and modeling (2025–26):** coordination, combineCoordination, stepSimulator (simulates stepping from duty factor and ipsilateral/contralateral offsets), griddedICPs, and the notebooks *Coordination Quantification* and *Visualize Coordination*.
 
-**Figures and movies:** demoTracking (path overlay on video), legAnimator, boxWalker and walkaPalooza (animations of gait style and leg state), makeMovieFromImages (an ffmpeg wrapper), and the notebooks *side by side movie*, *makeTardiPlots* and *comparison plots*.
+**Figures and movies:** demoTracking (path overlay on video), legAnimator, makeMovieFromImages (an ffmpeg wrapper), and the notebooks *side by side movie*, *makeTardiPlots* and *comparison plots*. Two movies need tracking and step data (frameStepper, then analyzeSteps):
+
+- **boxWalker.py** (`python boxWalker.py clip.mp4 [coordinated|special] [fps]`): one box per leg, laid out like the animal seen from above (head up). A box is gray while its leg is down and colored while it swings, in the color of the gait style (ICP) of that frame, which is written underneath. Makes `<clip>_boxwalker_<legs>.mp4`.
+- **walkaPalooza.py** (`python walkaPalooza.py clip.mp4 [coordinated|special] [5,10,30]`): three panels side by side: a scrolling step diagram (one column per leg, now at the top, the last 5 s below, plus a gait style column), the animal rotated head-up and zoomed in (from the tracking data, as in frameStepper), and the box walker. Makes `<clip>_walkapalooza_<legs>_<fps>fps.mp4`, by default at 5, 10 and 30 frames per second. Only the frames with step data are shown.
 
 **Probably superseded or one-off (candidates to archive):**
 
-- saveFramestimeStamper.py and saveFramesSplitMovie.py: older versions of timeStamper and splitMovie.
-- runClip.py: the driver used before trackBatch; almost every line is commented out.
-- retrack.py: has one test filename hard-coded.
-- legacyStepTracking.py: a one-time conversion of old single-sheet step data into per-bout sheets.
-- batchRename.py: the search and replace strings are hard-coded.
-- batchMeasurement.py: measures still images; batchclipManualMeasurements now does this job.
 - cruiseSummaries.py: chooses the best cruise bouts across clips.
-- qcStepTracking.py: compares two rounds of step tracking. It imports `scipy.stats.stats`, which newer SciPy versions have removed.
+- qcStepTracking.py: compares two trackings of the same clip (two people, or one person twice). Copy the clip's movie and excel file under a new name, track the legs in both with frameStepper and run analyzeSteps on both, then `python qcStepTracking.py round1.xlsx round2.xlsx`. Shows foot-down and foot-up times of round 1 vs. round 2 (Pearson r and mean difference for each leg), step parameters of each leg set, and gait styles with a difference score and the % of frames that agree.
 
 **Minor bug in trackBatch:** typing anything other than a number at the first menu crashes it, because the error message refers to a variable that was never set.

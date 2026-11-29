@@ -10,7 +10,6 @@ will look for clip starts and ends
     
 and will save clips based on the start and end times
 will also run initalizeClip for each clip
-    (if nice frame, add that to excel for clip)
 
 assumes folders of
     original_videos
@@ -28,7 +27,11 @@ import os
 import cv2
 import initializeClip
 
-def main(excel_file, checkClips=False):
+def main(excel_file, checkClips=False, allow_one_clip=False):
+    '''
+    allow_one_clip: cut even if there is only one clip (clipMarker sets this,
+    because there one clip was chosen on purpose)
+    '''
 
     min_clip_duration = 2.5 # in seconds
     
@@ -37,8 +40,8 @@ def main(excel_file, checkClips=False):
     clip_times = pd.read_excel(excel_path, sheet_name='clip times')
     clip_starts, clip_ends, proceed = get_clips(clip_times, checkClips)
 
-    # need to think about what to do if there is only one clip ... for now, skipping the movie
-    if len(clip_starts) == 1:
+    # one clip in a timeStamper file usually means the clip times were not filled in yet
+    if len(clip_starts) == 1 and not allow_one_clip:
         print('    \nOnly one clip in ' + excel_file)
         proceed = False
 
@@ -81,16 +84,11 @@ def save_clips(excel_file, clip_starts, clip_ends):
     frame_height = int(vid.get(4)) 
     size = (frame_width, frame_height) 
     
-    # get 'nice frame' to save
+    # identity info from the excel file for the original movie (copied to each clip)
     excel_path = os.path.join('original_videos',excel_file)
     info_df = pd.read_excel(excel_path, sheet_name = 'identity')
-    info = dict(zip(info_df['Parameter'], info_df['Value']))    
-    nice_frame = info['nice image']
-
-    if nice_frame > 0:
-        save_niceframe = True
-    else:
-        save_niceframe = False
+    info = dict(zip(info_df['Parameter'], info_df['Value']))
+    info.pop('nice image', None)  # older excel files have a 'nice image' row: no longer used
     
     # initialize indices for finding and saving things
     frame_number = 0
@@ -182,13 +180,6 @@ def save_clips(excel_file, clip_starts, clip_ends):
                     # result.write(tsframe)
                     result.write(frame)
             
-                    # is this our nice frame to save?
-                    if save_niceframe and frameTime >= nice_frame:
-                        fname = movie_stem + '_' + str(int(frameTime*1000)).zfill(6) + '_niceframe.png'
-                        fpath = os.path.join('original_videos',fname)
-                        cv2.imwrite(fpath, frame)
-                        save_niceframe = False
-                    
         else: # no frame here
             break
     

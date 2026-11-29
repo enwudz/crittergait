@@ -1,96 +1,120 @@
-import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Rewritten Nov 2026
+
+@author: iwoods
+
+Measure the length and width of the animal by hand, on one frame of each clip.
+
+usage:
+    python batchclipManualMeasurements.py              clips here that are not measured yet
+    python batchclipManualMeasurements.py clip.mp4     one clip (measure again if already done)
+
+The frame is chosen automatically from the tracking data (autoTracker), as the frame where:
+    - tracking is ok (not merged with debris, not at the edge of the picture)
+    - the animal is stretched out: length near its longest in the clip (95th percentile)
+    - the animal is straight: its outline fills its bounding box (not curled)
+    - the animal is near the center of the picture
+That frame is shown zoomed in on the animal. Drag a line for the LENGTH, then for the WIDTH.
+(The work is done by manualCritterMeasurement.measureClip, which also runs on its own.)
+
+The measurements (in full-size pixels) go into the 'manual length (pixels)' and
+'manual width (pixels)' rows of the path_stats sheet, and the frame number into
+'manual measurement frame' (measuring again uses the same frame). The frame is saved in measured_frames/:
+    <clip>_measured_frame.png     the frame as it is (grabCritter can crop it)
+    <clip>_measured_lines.png     a close-up with the measurement lines drawn on it
+"""
+
 import os
+import sys
 import glob
 import cv2
-import gaitFunctions
+import numpy as np
+import pandas as pd
 import manualCritterMeasurement
+from manualCritterMeasurement import (chooseMeasurementFrame, getFrame, loadPathStats,
+                                      savePathStats, MEASURED_FOLDER)
 
 def main():
-    excels = sorted(glob.glob('*.xlsx'))
-    gaitFunctions.printFiles(excels)
-    selection = gaitFunctions.makeSelection()
-    selected_files = gaitFunctions.getSelectedFiles(selection, excels)
-    doMeasurements(selected_files)    
+    if len(sys.argv) > 1:
+        doMeasurements([sys.argv[1]], redo=True)
+        return
+    clips = [m for m in movieFiles() if hasTracking(m) and not isMeasured(m)]
+    if len(clips) == 0:
+        print('No tracked clips here that still need measuring')
+        return
+    print(str(len(clips)) + ' clips to measure')
+    doMeasurements(clips)
 
-def doMeasurements(selected_files):
+def movieFiles(folder='.'):
+    movies = []
+    for ext in ['mp4', 'mov', 'MP4', 'MOV']:
+        movies.extend(glob.glob(os.path.join(folder, '*.' + ext)))
+    return sorted(set(os.path.normpath(m) for m in movies))
 
-    for excel in selected_files:
-    
+def excelFor(clip_file):
+    return os.path.splitext(clip_file)[0] + '.xlsx'
+
+def movieFor(clip_file):
+    ''' the movie for a clip, given the movie or its excel file '''
+    if os.path.splitext(clip_file)[1].lower() in ['.mp4', '.mov']:
+        return clip_file
+    found = [m for m in glob.glob(os.path.splitext(clip_file)[0] + '.*')
+             if os.path.splitext(m)[1].lower() in ['.mp4', '.mov']]
+    return found[0] if found else None
+
+def hasTracking(clip_file):
+    try:
+        return 'xcoords' in pd.read_excel(excelFor(clip_file), sheet_name='pathtracking', nrows=0).columns
+    except Exception:
+        return False
+
+def isMeasured(clip_file):
+    try:
+        value = loadPathStats(excelFor(clip_file)).get('manual length (pixels)', np.nan)
+        return float(value) > 0
+    except Exception:
+        return False
+
+def doMeasurements(selected_files, redo=False):
+    '''
+    Measure each clip (movie or excel file names). Clips already measured are
+    skipped unless redo is True. Returns the number of clips measured.
+    '''
+    measured = 0
+    for clip_file in selected_files:
+        movie_file = movieFor(clip_file)
+        excel_file = excelFor(clip_file)
+        clip_name = os.path.basename(os.path.splitext(clip_file)[0])
         print()
-        
-        # read pathtracking data
-        pathtracking = pd.read_excel(excel, sheet_name = 'pathtracking')
-        lengths = pathtracking['lengths'].values
-        widths = pathtracking['widths'].values
-    
-        # read path_stats data
-        path_stats = pd.read_excel(excel, sheet_name = 'path_stats')
-        path_parameters = list(path_stats['path parameter'].values)
-        values = list(path_stats['value'].values)
-        path_stats_dict = dict(zip(path_parameters, values))
-    
-        # has this one already been measured? (manual_length already in path_stats if so)
-        if 'manual length (pixels)' in path_parameters and path_stats_dict['manual length (pixels)'] > 0:
-            # already measured this one
-            print('Already have manual measurements:', excel)
+        if movie_file is None or not os.path.exists(excel_file):
+            print('No movie or excel file for ' + clip_name)
             continue
-        
-        # was this one manually tracked (lengths same in each frame if so)
-        elif np.all(lengths == lengths[0]):
-            print('Manually tracked: ', excel)
-            print(' ... adding manual measurements to path_stats sheet')
-    
-            # add to path_stats tab
-            path_stats_dict['manual length (pixels)'] = lengths[0]
-            path_stats_dict['manual width (pixels)'] = widths[0]
-            path_parameters = list(path_stats_dict.keys())
-            values = [path_stats_dict[k] for k in path_parameters]
-    
-            # update path_stats tab in excel
-            d = {'path parameter':path_parameters,'value':values}
-            df = pd.DataFrame(d)
-            with pd.ExcelWriter(excel, if_sheet_exists='replace', engine='openpyxl', mode='a') as writer:
-                df.to_excel(writer, index=False, sheet_name='path_stats')
-           
+        path_stats = loadPathStats(excel_file)
+        if not path_stats:
+            print('No path_stats for ' + clip_name + ': run autoTracker (and analyzeTrack) first')
             continue
-            
-        else:
-            print('Need to measure:', excel)
-    
-            # get the frame to measure
-            target = np.median(lengths)
-            tolerance = target * 0.01
-            mask = np.isclose(lengths, target, atol=tolerance)
-            midpoint = lengths.size // 2
-            if len(mask) > 0:
-                true_indices = np.where(mask==True)[0]
-                try:
-                    framenum = np.argmin(np.abs(true_indices-midpoint))
-                except:
-                    framenum = midpoint
-            else:
-                framenum = midpoint
-            # print(framenum, lengths[framenum], target) # testing
-    
-            movie_file = glob.glob(excel.split('.')[0] + '.m*')[0]
-    
-            manual_length, manual_width = manualCritterMeasurement.main(movie_file, framenum)
-    
-            print(' ... adding manual measurements to path_stats sheet')
-    
-            # add to path_stats tab
-            path_stats_dict['manual length (pixels)'] = manual_length
-            path_stats_dict['manual width (pixels)'] = manual_width
-            path_parameters = list(path_stats_dict.keys())
-            values = [path_stats_dict[k] for k in path_parameters]
-    
-            # update path_stats tab in excel
-            d = {'path parameter':path_parameters,'value':values}
-            df = pd.DataFrame(d)
-            with pd.ExcelWriter(excel, if_sheet_exists='replace', engine='openpyxl', mode='a') as writer:
-                df.to_excel(writer, index=False, sheet_name='path_stats')
+        if isMeasured(clip_file) and not redo:
+            print('Already measured: ' + clip_name)
+            continue
 
-if __name__== "__main__":
+        pathtracking = pd.read_excel(excel_file, sheet_name='pathtracking')
+        lengths, widths = pathtracking['lengths'].values, pathtracking['widths'].values
+
+        # tracked by clicking (clickerTracker): it measured the animal already, same size in every frame
+        if np.all(lengths == lengths[0]) and lengths[0] > 0:
+            print(clip_name + ' was tracked by clicking: using its measurements')
+            path_stats['manual length (pixels)'] = lengths[0]
+            path_stats['manual width (pixels)'] = widths[0]
+            savePathStats(excel_file, path_stats)
+            measured += 1
+            continue
+
+        print('Measuring ' + clip_name)
+        if manualCritterMeasurement.measureClip(movie_file, save=True) is not None:
+            measured += 1
+    return measured
+
+if __name__ == "__main__":
     main()
