@@ -16,7 +16,9 @@ usage:
 
 Cruise bouts come from the path_stats sheet of each clip (made by analyzeTrack).
 Clips are pooled by animal (analyzeTrack.individualID: the part of the file name
-before the underscore). For each animal:
+before the underscore), so the seconds add up across all of an animal's clips:
+most clips have less than 10 s of cruising, and the plan usually combines bouts
+from several clips. For each animal:
   1. bouts that already have step tracking (a steptracking sheet) count first
   2. then, while the animal has less than MAX_SECONDS:
        - if a bout is longer than the time still needed, the first part of the
@@ -293,8 +295,8 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
             short.append(animal)
             if len(p['bouts']) == 0:
                 print('     (no cruise bouts)')
-    print('\n' + str(len(plan)) + ' animals: ' + str(enough) + ' have enough step tracking, ' +
-          str(todo_bouts) + ' bout' + ('' if todo_bouts == 1 else 's') + ' to do')
+    print('\n' + str(len(plan)) + (' animal: ' if len(plan) == 1 else ' animals: ') + str(enough) +
+          ' with all planned bouts tracked, ' + str(todo_bouts) + ' bout' + ('' if todo_bouts == 1 else 's') + ' to do')
     if short:
         print('Not enough cruising for ' + str(min_seconds) + ' s: ' + ', '.join(short))
 
