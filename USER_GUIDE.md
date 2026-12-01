@@ -38,12 +38,12 @@ The number of legs comes from the species in the identity sheet: 2 for human or 
 
 The easiest way to run it is **trackBatch.py** (`python trackBatch.py` in the folder with your clips). Its menu stays open until you press **q**:
 
-- **The menu:** steps are grouped by stage. Each shows how many clips are done (e.g. `2 of 4 done`), and the menu suggests the next step.
+- **The menu:** steps are grouped in three sections: **1** divide the original videos into clips, **2a** track motion in the clips (and look at it), **2b** track steps in cruise bouts (and look at them). Each shows how many clips are done (e.g. `2 of 4 done`), and the menu suggests the next step.
 - **Status:** **s** shows a table of every clip (tracked, analyzed, measured, steps, steps analyzed). `python trackBatch.py status` prints the same table and stops.
 - **Choosing clips:** the list marks clips that are done (✓) or need an earlier step first. Then **n** = every clip not done yet, **a** = all, **3**, **2-5**, **5-**, **1,3,7**, or Enter to go back. Clips that aren't ready for a step are skipped with a note. A typing mistake just asks again.
 - **Questions up front:** for autoTracker it asks once at the start (redo or skip tracked clips, playback, scale), then runs without stopping.
 - **Problems:** if a clip fails, or its movie file can't be read, the batch carries on. A summary at the end lists any problems, and every run is recorded in `trackBatch_log.txt`. Ctrl-C stops the batch and goes back to the menu.
-- **One-off tools:** **8** (frameStepper) asks for one clip. **p** opens plotClip for every analyzed clip in one window.
+- **One-off tools:** **9** (frameStepper) does one bout at a time. **p** opens plotClip on the path plots for every analyzed clip, and **g** on the step plots for every clip with analyzed steps.
 
 | key | Script | What it does |
 | --- | --- | --- |
@@ -55,9 +55,11 @@ The easiest way to run it is **trackBatch.py** (`python trackBatch.py` in the fo
 | 5 | analyzeTrack | Smooths the path (filtfilt) and works out speed, bearing, stops, turns, cruise bouts and the explore index. Default thresholds: a **stop** is moving less than 0.03 body lengths in 0.3 s (from 0.1 body lengths/s); a **turn** is a change of at least 28° in 0.3 s; a **cruise bout** is at least 3 s with no stop or turn. **% cruising** is the percentage of frames that are in cruise bouts (combineClips pools these over all of an individual's clips). Asks for a scale (from a micrometer image, a `*scale.txt` file, or typed in) the first time. Cruising can be defined for a **group** of animals (below). |
 | 6 | manual sizer (batchclipManualMeasurements) | Measures the animal by hand on **one automatically chosen frame per clip**. The frame is chosen from the tracking data: tracking ok and away from the edges; length near the animal's longest in the clip (within 10% of the 95th percentile); outline filling its bounding box (straight, not curled); near the centre. The frame is shown **zoomed in** on the animal. Drag a line for the length and press Enter, then do the same for the width (**r** = redo, **s** = skip the clip). Results go into `manual length (pixels)` and `manual width (pixels)` in `path_stats`, in full-size pixels. The frame is saved as `measured_frames/<clip>_measured_frame.png`, with a close-up showing your lines in `<clip>_measured_lines.png`. Clips tracked by clicking (clickerTracker) use their clicked measurements. |
 | 7 | grabCritter | Optional. Opens a measured frame (from step 6), asks you to draw a line from tail to head, then rotates and crops the image. Saves it to `cropped_images/`. |
-| 8 | frameStepper | Manual leg tracking (details below). |
-| 9 | analyzeSteps | Turns up/down times into step kinematics and gait styles. |
 | p | plotClip | All plots for a clip in **one window**. Click the buttons on the left or press **1–9, 0** to change the plot, and use **←/→** or the buttons to move between clips. **s** saves the current plot and **a** saves all of them, to `plots/<clip>_<plot>.png`. Run `python plotClip.py` to browse every tracked clip in the folder, or `python plotClip.py all save` to save every plot for every clip without opening a window. Plots that need step data are greyed out until you've run frameStepper and analyzeSteps. |
+| 8 | choose bouts (cruiseSummaries) | Chooses which cruise bouts to track steps in, so that each animal gets up to **15 s** of step tracking while cruising (at least 10 s) (details below). Saves the plan in `step_tracking_plan.csv`. |
+| 9 | frameStepper | Manual leg tracking in the bouts of the plan, one bout at a time (details below). |
+| 10 | analyzeSteps | Turns up/down times into step kinematics and gait styles. |
+| g | plotClip | The same window as **p**, opened on the step plots, for the clips with analyzed steps. |
 
 After all the clips are processed:
 
@@ -173,13 +175,30 @@ analyzeTrack keeps all of these columns when it adds its own.
 - The heading check is no help while the animal is stopped, or if debris drifts along its own long axis.
 - A nearly white background can't show the animal if the light gets brighter, because it saturates.
 
+## Choosing bouts for step tracking (cruiseSummaries.py), in detail
+
+**Run:** step 8 in trackBatch, or `python cruiseSummaries.py [min max]` in the folder (default 10 15). Run autoTracker and analyzeTrack first: the cruise bouts come from `path_stats`.
+
+Leg tracking is slow, so the aim is a fixed amount of step data during cruising for each animal: up to **15 s**, and at least **10 s**. Clips are pooled by animal (the part of the file name before the underscore, as in combineClips). For each animal:
+
+1. Bouts that already have step tracking (a `steptracking_` sheet) count first, whether or not they were in a plan.
+2. Then, while the animal has less than the maximum:
+   - if a bout is longer than the time still needed, the **first part** of the shortest such bout, just long enough to reach the maximum (at least 3 s), so the data come from one long stretch of walking;
+   - otherwise, the longest **whole bout**, and look again.
+
+So every animal gets 15 s if its clips have that much cruising. Animals with less than the minimum are flagged.
+
+The plan is shown for each animal (✓ done, … started, ▸ to do, ✗ skipped), with the seconds planned, the seconds tracked and the seconds of cruising in all of its clips. Animals without enough cruising for the minimum are listed at the end. You can change the minimum and maximum before the plan is made. trackBatch saves the plan in `step_tracking_plan.csv` (one row per bout: animal, clip, start, end, duration, the cruise bout it comes from, status, sheet name).
+
+**Step 9** lists the bouts in the plan, with their status brought up to date from the Excel files (**done** = every leg has marks, **started** = some legs do). **Enter** opens frameStepper on the next bout to do (started bouts first), a number opens that bout, **x3** skips bout 3 (for example, if the legs can't be seen), **o** opens any clip that's not in the plan, and **b** goes back to the menu. After a skip, run step 8 again: the skipped bout is left out and another one is chosen for that animal. Step 8 also tells you when there are animals with new analyzed clips that aren't in the plan yet.
+
 ## frameStepper.py, in detail
 
-**Run:** `python frameStepper.py clip.mp4`, or step 8 in trackBatch. Run autoTracker and analyzeTrack first: frameStepper uses the cruise bouts from `path_stats`, and the path and body direction from `pathtracking`.
+**Run:** `python frameStepper.py clip.mp4`, or step 9 in trackBatch (which opens it on the bouts chosen in step 8). Run autoTracker and analyzeTrack first: frameStepper uses the cruise bouts from `path_stats`, and the path and body direction from `pathtracking`.
 
 **How it works:**
 
-1. **Which part of the clip.** With one cruise bout, it uses that bout. With several, you choose one, or the whole clip. With none, it uses the whole clip. Data go in the sheet `steptracking_<start>-<end>` (whole seconds).
+1. **Which part of the clip.** From trackBatch, the bout in the plan. On its own, with one cruise bout, it uses that bout. With several, you choose one, or the whole clip. With none, it uses the whole clip. Data go in the sheet `steptracking_<start>-<end>` (whole seconds).
 2. **Frames.** The frames of the bout are read straight from the movie once (a few seconds) and kept in memory as JPEGs, about 0.5 MB per frame. No folder of PNG frames is made, and old `_frames` / `_rotacrop` folders are not needed any more.
 3. **View.** The animal is shown **rotated head-up and zoomed in**, centred on its smoothed position and turned by its smoothed body direction (`body_bearing`; older clips use `filtered_bearings`). This does on the fly what rotaZoomer used to save to a folder. **v** switches to the whole frame, and **z** changes the zoom (1.2, 0.9, 1.6 or 2.4 body lengths from top to bottom). Both windows fill the screen; on a Retina Mac they are drawn at full resolution (2 pixels per point). If the size is guessed wrong, set it yourself, e.g. `SCREEN_SIZE=1512x982 UI_SCALE=2 python frameStepper.py clip.mp4`.
 4. **One window, always open.** Holding down **n** or **→** scrolls through the frames.
@@ -212,7 +231,7 @@ Downs and ups must alternate. A **d** right after another down (or a **u** right
 
 This is based on what imports what and how recently each script was updated. It is not based on records of what you actually run, so check the last group before deleting anything.
 
-**Core pipeline (run through trackBatch):** clipMarker, splitMovie, timeStamper (old way), autoTracker, analyzeTrack, batchclipManualMeasurements, grabCritter, plotClip, clickerTracker, frameStepper, analyzeSteps, plus combineClips and compareGroups.
+**Core pipeline (run through trackBatch):** clipMarker, splitMovie, timeStamper (old way), autoTracker, analyzeTrack, batchclipManualMeasurements, grabCritter, plotClip, clickerTracker, cruiseSummaries, frameStepper, analyzeSteps, plus combineClips and compareGroups.
 
 **Shared libraries (not run directly):** gaitFunctions (about 2,200 lines, every function in use; almost every script depends on it), initializeClip, plotStyles, windowTools (screen size and text wrapping for the frameStepper and clipMarker windows), measureImage, manualCritterMeasurement, and rotaZoomer (runs on its own to make videos where the animal stays fixed; frameStepper no longer needs its frame folders).
 
@@ -225,7 +244,4 @@ This is based on what imports what and how recently each script was updated. It 
 
 **Probably superseded or one-off (candidates to archive):**
 
-- cruiseSummaries.py: chooses the best cruise bouts across clips.
 - qcStepTracking.py: compares two trackings of the same clip (two people, or one person twice). Copy the clip's movie and excel file under a new name, track the legs in both with frameStepper and run analyzeSteps on both, then `python qcStepTracking.py round1.xlsx round2.xlsx`. Shows foot-down and foot-up times of round 1 vs. round 2 (Pearson r and mean difference for each leg), step parameters of each leg set, and gait styles with a difference score and the % of frames that agree.
-
-**Minor bug in trackBatch:** typing anything other than a number at the first menu crashes it, because the error message refers to a variable that was never set.

@@ -12,8 +12,14 @@ usage:
     python trackBatch.py           menu (stays open until you quit)
     python trackBatch.py status    print what has been done for each clip, then stop
 
-The menu shows, for each step, how many clips still need it, and suggests the
-next step. Choosing clips:  n = every clip that still needs this step,
+The menu has three sections:
+    1   divide the original videos into clips
+    2a  track motion in the clips (path, speed, stops, turns, cruise bouts), and look at it
+    2b  track steps in cruise bouts, and look at them: 8 (cruiseSummaries) chooses
+        the bouts so each animal gets up to 15 s (at least 10 s) of step tracking while cruising, and
+        saves the plan in step_tracking_plan.csv; 9 (frameStepper) works through it
+For each step it shows how many clips (or bouts) still need it, and it suggests
+the next step. Choosing clips:  n = every clip that still needs this step,
 a = all, 3 = one clip, 2-5 = a range, 5- = from 5 to the end, 1,3,7 = a list.
 
 If one clip fails, the batch carries on with the others; a summary is shown
@@ -27,6 +33,8 @@ import sys
 import time
 import traceback
 from pathlib import Path
+
+import cruiseSummaries
 
 LOG_FILE = 'trackBatch_log.txt'
 
@@ -100,20 +108,28 @@ def getMovies():
         movies.extend(glob.glob('*.' + ext))
     return sorted(set(movies))
 
-# each step: menu key, script, short label, what it does, group,
+# the sections of the menu
+DIVIDE = '1   DIVIDE ORIGINAL VIDEOS INTO CLIPS'
+MOTION = '2a  TRACK MOTION IN THE CLIPS'
+STEPPING = '2b  TRACK STEPS IN CRUISE BOUTS (' + str(cruiseSummaries.MIN_SECONDS) + '-' + \
+           str(cruiseSummaries.MAX_SECONDS) + ' s per animal)'
+
+# each step: menu key, script, short label, what it does, section,
 #   which files it works on, status that means 'done', status needed first
 STEPS = [
-    ('1', 'clipMarker.py', 'clipMarker', 'mark the clips in raw videos, then cut them', 'PREPARE VIDEOS', rawVideos, None, None),
-    ('2', 'splitMovie.py', 'splitMovie', "cut clips using the 'clip times' sheet", 'PREPARE VIDEOS', videosToSplit, None, None),
-    ('t', 'timeStamper.py', 'timeStamper', 'old way: time-stamp videos, type clip times', 'PREPARE VIDEOS', rawVideos, None, None),
-    ('3', 'autoTracker.py', 'autoTracker', 'track the path, then analyze it', 'TRACK THE PATH', clips, 'tracked', None),
-    ('4', 'clickerTracker.py', 'clickerTracker', 'track by clicking (if autoTracker fails)', 'TRACK THE PATH', clips, 'tracked', None),
-    ('5', 'analyzeTrack.py', 'analyzeTrack', 'analyze paths (stop speed, group cruising)', 'TRACK THE PATH', clips, 'analyzed', 'tracked'),
-    ('6', 'batchclipManualMeasurements.py', 'manual sizer', 'measure length and width on a chosen frame', 'MEASURE', clips, 'measured', 'analyzed'),
-    ('7', 'grabCritter.py', 'grabCritter', 'crop the measured frame of the animal', 'MEASURE', measuredFrames, None, None),
-    ('8', 'frameStepper.py', 'frameStepper', 'record leg up/down times (one clip)', 'STEPS', clips, 'steps', 'analyzed'),
-    ('9', 'analyzeSteps.py', 'analyzeSteps', 'step timing and gait styles', 'STEPS', clips, 'steps_analyzed', 'steps'),
-    ('p', 'plotClip.py', 'plotClip', 'look at the plots for all clips', 'LOOK', clips, None, 'analyzed'),
+    ('1', 'clipMarker.py', 'clipMarker', 'mark the clips in raw videos, then cut them', DIVIDE, rawVideos, None, None),
+    ('2', 'splitMovie.py', 'splitMovie', "cut clips using the 'clip times' sheet", DIVIDE, videosToSplit, None, None),
+    ('t', 'timeStamper.py', 'timeStamper', 'old way: time-stamp videos, type clip times', DIVIDE, rawVideos, None, None),
+    ('3', 'autoTracker.py', 'autoTracker', 'track the path, then analyze it', MOTION, clips, 'tracked', None),
+    ('4', 'clickerTracker.py', 'clickerTracker', 'track by clicking (if autoTracker fails)', MOTION, clips, 'tracked', None),
+    ('5', 'analyzeTrack.py', 'analyzeTrack', 'analyze paths (stop speed, group cruising)', MOTION, clips, 'analyzed', 'tracked'),
+    ('6', 'batchclipManualMeasurements.py', 'manual sizer', 'measure length and width on a chosen frame', MOTION, clips, 'measured', 'analyzed'),
+    ('7', 'grabCritter.py', 'grabCritter', 'crop the measured frame of the animal', MOTION, measuredFrames, None, None),
+    ('p', 'plotClip.py', 'plotClip', 'look at the paths: track, speed, turns, stops', MOTION, clips, None, 'analyzed'),
+    ('8', 'cruiseSummaries.py', 'choose bouts', 'choose the cruise bouts to track steps in', STEPPING, clips, None, 'analyzed'),
+    ('9', 'frameStepper.py', 'frameStepper', 'record leg up/down times in the chosen bouts', STEPPING, clips, 'steps', 'analyzed'),
+    ('10', 'analyzeSteps.py', 'analyzeSteps', 'step timing and gait styles', STEPPING, clips, 'steps_analyzed', 'steps'),
+    ('g', 'plotClip.py', 'plotClip', 'look at the steps: steps, coordination, gaits', STEPPING, clips, None, 'steps_analyzed'),
 ]
 
 def stepByKey(key):
@@ -126,10 +142,23 @@ def stepCounts(step):
     ''' (files, number that still need this step and are ready for it) '''
     key, script, label, description, group, files_fn, done_key, needs_key = step
     files = files_fn()
+    if script == 'plotClip.py':
+        return files, None
+    if script == 'cruiseSummaries.py':  # animals with analyzed clips that are not in the plan yet
+        return files, len(animalsNotInPlan(files))
+    if script == 'frameStepper.py':  # bouts in the plan still to do
+        plan = cruiseSummaries.currentPlan()
+        return plan, sum(row['status'] in ['to do', 'started'] for row in plan)
     if done_key is None:
-        return files, len(files) if script != 'plotClip.py' else None
+        return files, len(files)
     todo = [f for f in files if needsStep(f, done_key, needs_key)]
     return files, len(todo)
+
+def animalsNotInPlan(files):
+    ''' animals with cruise bouts in their analyzed clips that are not in the step tracking plan '''
+    analyzed = set(cruiseSummaries.individualID(f) for f in files
+                   if clipStatus(f)['analyzed'] and (cruiseSummaries.readClip(f) or {}).get('bouts'))
+    return analyzed - set(row['individual'] for row in cruiseSummaries.loadPlan())
 
 def needsStep(movie_file, done_key, needs_key):
     status = clipStatus(movie_file)
@@ -154,20 +183,34 @@ def main():
         runStep(step)
 
 # steps to suggest next, in pipeline order (optional steps are left out)
-MAIN_PATH = ['clipMarker.py', 'splitMovie.py', 'autoTracker.py', 'frameStepper.py', 'analyzeSteps.py']
+MAIN_PATH = ['clipMarker.py', 'splitMovie.py', 'autoTracker.py', 'cruiseSummaries.py', 'frameStepper.py', 'analyzeSteps.py']
+
+MENU_WIDTH = 86
 
 def mainMenu():
-    print()
     group = ''
     suggestion = None
+    print('\n' + '═' * MENU_WIDTH)
     for step in STEPS:
         key, script, label, description, step_group, files_fn, done_key, needs_key = step
         if step_group != group:
             group = step_group
-            print('  ' + group)
+            print('\n  ' + group + '\n  ' + '─' * (MENU_WIDTH - 2))
+        if script == 'plotClip.py':  # looking at the results: set apart from the steps above
+            print()
         files, todo = stepCounts(step)
         if script == 'plotClip.py':
-            note = str(len(files)) + ' clips'
+            ready = sum(clipStatus(f)[needs_key] for f in files)
+            note = (str(ready) + ' clips') if ready else ''
+        elif script == 'cruiseSummaries.py':
+            animals = len(set(row['individual'] for row in cruiseSummaries.loadPlan()))
+            note = ('plan: ' + str(animals) + ' animals') if animals else ('no plan yet' if todo else '')
+            if animals and todo:
+                note += ', ' + str(todo) + ' not in it yet'
+        elif script == 'frameStepper.py':
+            done = sum(row['status'] == 'done' for row in files)
+            planned = sum(row['status'] != 'skipped' for row in files)
+            note = (str(done) + ' of ' + str(planned) + ' bouts done') if planned else ''
         elif done_key is None:
             note = (str(todo) + ' waiting') if todo else ''
         else:
@@ -175,11 +218,15 @@ def mainMenu():
             note = (str(done) + ' of ' + str(len(files)) + ' done') if files else ''
         if suggestion is None and script in MAIN_PATH and todo:
             suggestion = (key, label, todo)
-        print('   ' + key.rjust(2) + '  ' + label.ljust(15) + description.ljust(44) + note)
-    print('\n    s  status of every clip      q  quit')
+        print('   ' + key.rjust(3) + '  ' + label.ljust(15) + description.ljust(47) + note)
+    print('\n' + '═' * MENU_WIDTH)
+    print('     s  status of every clip      q  quit')
     if suggestion:
-        print('\n  next: ' + suggestion[0] + ' (' + suggestion[1] + ') for ' + str(suggestion[2]) +
-              (' file' if suggestion[2] == 1 else ' files') + ' not done yet')
+        key, label, todo = suggestion
+        what = {'choose bouts': 'plan step tracking for ' + str(todo) + (' animal' if todo == 1 else ' animals'),
+                'frameStepper': str(todo) + (' bout' if todo == 1 else ' bouts') + ' in the plan not done yet'}
+        print('\n  ▶ next: ' + key + ' (' + label + '): ' + what[label] if label in what else
+              '\n  ▶ next: ' + key + ' (' + label + ') for ' + str(todo) + (' file' if todo == 1 else ' files') + ' not done yet')
     try:
         return input('\nChoose: ').strip().lower()
     except (EOFError, KeyboardInterrupt):
@@ -274,19 +321,21 @@ def runStep(step):
 
     if script == 'plotClip.py':  # one window for all clips
         import plotClip
-        files = [f for f in clips() if clipStatus(f)['analyzed']]
+        files = [f for f in clips() if clipStatus(f)[needs_key]]
         if len(files) == 0:
-            print('\n==> No analyzed clips yet: run autoTracker first')
+            print('\n==> No analyzed clips yet: run autoTracker first' if needs_key == 'analyzed' else
+                  '\n==> No clips with analyzed steps yet: run frameStepper, then analyzeSteps')
             return
         print('\nOpening plotClip for ' + str(len(files)) + ' clips (close the window to come back here)')
-        runOne(label, plotClip.main, files)
+        runOne(label, plotClip.main, files, 'track' if needs_key == 'analyzed' else 'steps')
         return
 
-    if script == 'frameStepper.py':  # one clip at a time
-        selected = chooseFiles(step, one_only=True)
-        if selected:
-            import frameStepper
-            runOne(label, frameStepper.main, selected[0], 200)
+    if script == 'cruiseSummaries.py':
+        choosePlan()
+        return
+
+    if script == 'frameStepper.py':  # one bout at a time, from the plan
+        runPlan(step)
         return
 
     selected = chooseFiles(step)
@@ -381,6 +430,93 @@ def runStep(step):
         run = lambda f: analyzeSteps.main(f)
 
     runBatch(label, run, selected)
+
+#### step tracking in cruise bouts (2b) ######################################
+
+def choosePlan():
+    '''
+    choose the cruise bouts to track steps in, so each animal gets MIN_SECONDS -
+    MAX_SECONDS of step tracking (cruiseSummaries), and save the plan
+    '''
+    print('\nchoose bouts: for each animal, cruise bouts with step tracking already count first;')
+    print('then whole bouts, or the first part of a long bout, are added up to the maximum.')
+    entry = input('Seconds of step tracking per animal, min-max [' + str(cruiseSummaries.MIN_SECONDS) + '-' +
+                  str(cruiseSummaries.MAX_SECONDS) + ']: ').strip()
+    low, high = cruiseSummaries.MIN_SECONDS, cruiseSummaries.MAX_SECONDS
+    if entry:
+        try:
+            low, high = sorted(float(x) for x in entry.replace(' ', '').split('-'))
+        except ValueError:
+            print('==> "' + entry + '" is not min-max: using ' + str(low) + '-' + str(high))
+    plan = cruiseSummaries.makePlan(clips(), low, high)
+    cruiseSummaries.printPlan(plan, low, high)
+    if len(plan) == 0:
+        return
+    if askYesNo('\nSave this plan (' + cruiseSummaries.PLAN_FILE + ') for frameStepper?'):
+        cruiseSummaries.savePlan(plan)
+        print('... saved. Next: 9 (frameStepper) works through the bouts to do')
+
+def runPlan(step):
+    ''' frameStepper on the bouts in the plan, one after another '''
+    import frameStepper
+    while True:
+        plan = cruiseSummaries.currentPlan()
+        if len(plan) == 0:
+            print('\nNo step tracking plan yet: run 8 (choose bouts) first.')
+            if askYesNo('Track steps in a clip of your choice instead?', default=False):
+                selected = chooseFiles(step, one_only=True)
+                if selected:
+                    runOne('frameStepper', frameStepper.main, selected[0], 200)
+            return
+
+        width = max(len(row['clip']) for row in plan)
+        print('\nframeStepper: the bouts in the step tracking plan\n')
+        animal = None
+        for i, row in enumerate(plan):
+            if row['individual'] != animal:
+                animal = row['individual']
+                total = sum(r['duration'] for r in plan if r['individual'] == animal and r['status'] != 'skipped')
+                print('  ' + animal + '  (' + str(round(total, 1)) + ' s)')
+            print('  ' + str(i + 1).rjust(4) + '  ' + cruiseSummaries.MARKS[row['status']].ljust(10) + '  ' +
+                  row['clip'].ljust(width) + '  ' + (str(row['start']) + '-' + str(row['end'])).ljust(15) +
+                  '{:5.1f} s'.format(row['duration']))
+        todo = [i for i, row in enumerate(plan) if row['status'] == 'started'] + \
+               [i for i, row in enumerate(plan) if row['status'] == 'to do']
+        if todo:
+            print('\nEnter = next bout to do (' + str(todo[0] + 1) + '),  3 = bout 3,  x3 = skip bout 3 (legs not trackable),')
+        else:
+            print('\nEvery bout in the plan is done: 10 (analyzeSteps) next.  3 = bout 3 again,  x3 = skip bout 3,')
+        print('o = another clip (not in the plan),  b = back to the menu')
+        try:
+            entry = input('Which bout? ').strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if entry == 'b' or (entry == '' and not todo):
+            return
+        if entry == 'o':
+            selected = chooseFiles(step, one_only=True)
+            if selected:
+                runOne('frameStepper', frameStepper.main, selected[0], 200)
+            continue
+        if entry.startswith('x') and entry[1:].isdigit() and 1 <= int(entry[1:]) <= len(plan):
+            row = plan[int(entry[1:]) - 1]
+            cruiseSummaries.setStatus(row['clip'], row['start'], 'skipped')
+            print('... skipped ' + row['clip'] + ' ' + str(row['start']) + '-' + str(row['end']) +
+                  '. Run 8 (choose bouts) again to choose another bout for ' + row['individual'])
+            continue
+        if entry == '':
+            index = todo[0]
+        elif entry.isdigit() and 1 <= int(entry) <= len(plan):
+            index = int(entry) - 1
+        else:
+            print('==> "' + entry + '" is not a valid choice, try again')
+            continue
+        row = plan[index]
+        print('\n' + '=' * 70 + '\nframeStepper: ' + row['clip'] + '  ' + str(row['start']) + '-' + str(row['end']) +
+              ' s  (' + row['individual'] + ')\n' + '=' * 70)
+        outcome = runOne('frameStepper', frameStepper.main, row['clip'], 200, (row['start'], row['end']))
+        if outcome == 'stopped':
+            return
 
 def askNumber(question, default):
     while True:

@@ -21,6 +21,7 @@ crittergait is the continuation of [enwudz/gait](https://github.com/enwudz/gait)
 - **More preparation tools:** cut videos into clips from saved clip times, crop images of the animal.
 - **Measuring by hand on a chosen frame:** one frame per clip is chosen automatically (the animal stretched out, straight and centred) and shown zoomed in for measuring.
 - **Faster leg tracking (frameStepper):** frames are read straight from the movie (no folder of saved frames), shown rotated head-up and zoomed in from the tracking data, in one window where holding a key scrolls. A step diagram shows every leg, and **j** jumps to just before the next expected foot-down or foot-up.
+- **Choosing bouts for step tracking:** `cruiseSummaries.py` picks cruise bouts so each animal gets up to 15 s of step tracking (at least 10 s), and trackBatch works through them with frameStepper.
 - **Coordination analysis and step simulation:** `coordination.py`, `stepSimulator.py`.
 - **A test for the tracker:** `testAutoTracker.py`.
 
@@ -44,26 +45,40 @@ Put the code folder on your `PYTHONPATH` (or call the scripts by their full path
 python trackBatch.py
 ```
 
-The menu steps through the pipeline. For each step it shows how many clips are done, and it suggests the next step:
+The menu is in three sections. For each step it shows how many clips (or bouts) are done, and it suggests the next step:
 
 ```
-  PREPARE VIDEOS
-    1  clipMarker     mark the clips in raw videos, then cut them
-    2  splitMovie     cut clips using the 'clip times' sheet
-    t  timeStamper    old way: time-stamp videos, type clip times
-  TRACK THE PATH
-    3  autoTracker    track the path, then analyze it
-    4  clickerTracker track by clicking (if autoTracker fails)
-    5  analyzeTrack   analyze paths (stop speed, group cruising)
-  MEASURE
-    6  manual sizer   measure length and width on a chosen frame
-    7  grabCritter    crop the measured frame of the animal
-  STEPS
-    8  frameStepper   record leg up/down times (one clip)
-    9  analyzeSteps   step timing and gait styles
-  LOOK
-    p  plotClip       look at the plots for all clips
+══════════════════════════════════════════════════════════════════════
+
+  1   DIVIDE ORIGINAL VIDEOS INTO CLIPS
+  ────────────────────────────────────────────────────────────────────
+     1  clipMarker     mark the clips in raw videos, then cut them
+     2  splitMovie     cut clips using the 'clip times' sheet
+     t  timeStamper    old way: time-stamp videos, type clip times
+
+  2a  TRACK MOTION IN THE CLIPS
+  ────────────────────────────────────────────────────────────────────
+     3  autoTracker    track the path, then analyze it
+     4  clickerTracker track by clicking (if autoTracker fails)
+     5  analyzeTrack   analyze paths (stop speed, group cruising)
+     6  manual sizer   measure length and width on a chosen frame
+     7  grabCritter    crop the measured frame of the animal
+
+     p  plotClip       look at the paths: track, speed, turns, stops
+
+  2b  TRACK STEPS IN CRUISE BOUTS (10-15 s per animal)
+  ────────────────────────────────────────────────────────────────────
+     8  choose bouts   choose the cruise bouts to track steps in
+     9  frameStepper   record leg up/down times in the chosen bouts
+    10  analyzeSteps   step timing and gait styles
+
+     g  plotClip       look at the steps: steps, coordination, gaits
+
+══════════════════════════════════════════════════════════════════════
+     s  status of every clip      q  quit
 ```
+
+Step **8** (`cruiseSummaries.py`) chooses cruise bouts from each animal's clips so that it gets up to 15 s of step tracking while cruising (at least 10 s), and saves the plan in `step_tracking_plan.csv`. Step **9** works through the plan one bout at a time.
 
 To choose clips, type **n** (every clip not done yet), **a** (all), **3**, **2-5**, **5-** or **1,3,7**. `python trackBatch.py status` prints a table of what has been done for each clip.
 
@@ -102,14 +117,14 @@ The full pipeline, every setting, the tracking statuses and the known limits are
 | Prepare videos | `clipMarker.py` (mark clips in the video, with suggestions), `splitMovie.py`, `timeStamper.py`, `initializeClip.py` |
 | Track the path | `autoTracker.py`, `clickerTracker.py`, `analyzeTrack.py` |
 | Measure the animal | `batchclipManualMeasurements.py` (frame chosen automatically), `manualCritterMeasurement.py`, `measureImage.py`, `grabCritter.py` |
-| Steps and coordination | `frameStepper.py`, `analyzeSteps.py`, `coordination.py`, `combineCoordination.py` |
-| Combine and compare | `combineClips.py`, `compareGroups.py`, `cruiseSummaries.py` |
+| Steps and coordination | `cruiseSummaries.py` (choose bouts), `frameStepper.py`, `analyzeSteps.py`, `coordination.py`, `combineCoordination.py` |
+| Combine and compare | `combineClips.py`, `compareGroups.py` |
 | Plots and movies | `plotClip.py`, `demoTracking.py`, `rotaZoomer.py`, `boxWalker.py`, `walkaPalooza.py`, `legAnimator.py`, `makeMovieFromImages.py` |
 | Simulation | `stepSimulator.py`, `griddedICPs.py` |
 | Shared code | `gaitFunctions.py`, `plotStyles.py` |
 | Testing | `testAutoTracker.py` |
 
-A few older or one-off scripts are kept for reference: `cruiseSummaries.py` and `qcStepTracking.py`. The user guide says what they do.
+An older script is kept for reference: `qcStepTracking.py`. The user guide says what it does.
 
 ## Testing the tracker
 

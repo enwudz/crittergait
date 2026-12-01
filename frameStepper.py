@@ -588,10 +588,12 @@ class FrameStepper:
 
 #### main ####################################################################
 
-def main(movie_file, resize=100):
+def main(movie_file, resize=100, bout=None):
     '''
     Track the steps of the legs in a clip. (resize is no longer used: it is kept so
     scripts that call main(movie_file, resize) still work.)
+    bout : (start, end) in seconds, e.g. from the step tracking plan (cruiseSummaries);
+           None = choose a cruise bout here
     '''
     excel_exists, excel_file = gaitFunctions.checkForExcel(movie_file)
     path_stats = gaitFunctions.loadPathStats(movie_file) if excel_exists else {}
@@ -601,7 +603,11 @@ def main(movie_file, resize=100):
         return
 
     all_times = pathtracking['times'].values.astype(float)
-    start, end = chooseBout(path_stats, all_times)
+    if bout is None:
+        start, end = chooseBout(path_stats, all_times)
+    else:
+        start, end = float(bout[0]), float(bout[1])
+        print('Tracking ' + str(start) + '-' + str(end) + ' s')
     sheet = 'steptracking_' + str(int(start)) + '-' + str(int(end))
     in_bout = np.where((all_times >= start - 1e-6) & (all_times <= end + 1e-6))[0]
     first, last = int(in_bout[0]), int(in_bout[-1])
