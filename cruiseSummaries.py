@@ -15,16 +15,22 @@ usage:
     python cruiseSummaries.py 8 12     the same, aiming for 8-12 seconds per animal
 
 Cruise bouts come from the path_stats sheet of each clip (made by analyzeTrack).
+Cruising itself is defined by analyzeTrack: best with the group definition for the
+folder (trackBatch step 5, then g), so the speed threshold comes from the average
+speed of all the animals in the folder.
+
 Clips are pooled by animal (analyzeTrack.individualID: the part of the file name
 before the underscore), so the seconds add up across all of an animal's clips:
 most clips have less than 10 s of cruising, and the plan usually combines bouts
 from several clips. For each animal:
   1. bouts that already have step tracking (a steptracking sheet) count first
-  2. then, while the animal has less than MAX_SECONDS:
-       - if a bout is longer than the time still needed, the first part of the
-         shortest such bout, just enough to reach MAX_SECONDS (at least
-         MIN_PIECE seconds), so the data come from one long stretch of walking
-       - otherwise, the longest whole bout, then look again
+  2. the other bouts are ranked by how close their speed is to the animal's
+     average speed while moving (every frame of all its clips in which it is not
+     stopped, in body lengths / sec: the speed the group cruise speed is based on),
+     so the steps tracked are typical of how that animal walks
+  3. in that order, whole bouts are added while they fit within MAX_SECONDS;
+     a bout too long to fit gives just the part (MAX_SECONDS minus what is planned,
+     at least MIN_PIECE seconds) whose speed is closest to the average
 So each animal gets MAX_SECONDS if its clips have that much cruising; animals
 with less than MIN_SECONDS are flagged.
 Bouts marked 'skipped' in step_tracking_plan.csv (e.g. the legs could not be seen)
@@ -39,12 +45,15 @@ import os
 import re
 import sys
 
+import numpy as np
+
 ## PARAMETERS TO ADJUST
 MIN_SECONDS = 10   # step tracking during cruising: the least that is enough for an animal ...
 MAX_SECONDS = 15   # ... and the amount to aim for, when the cruising is there
 MIN_PIECE = 3      # shortest part of a bout worth tracking (= shortest cruise bout)
 PLAN_FILE = 'step_tracking_plan.csv'
-PLAN_COLUMNS = ['individual', 'clip', 'start', 'end', 'duration', 'cruise bout', 'status', 'sheet']
+PLAN_COLUMNS = ['individual', 'clip', 'start', 'end', 'duration', 'speed (bodylengths/sec)', 'cruise bout', 'status', 'sheet']
+SPEED = 'speed (bodylengths/sec)'
 ########################
 
 #### reading the clips ########################################################
@@ -73,7 +82,8 @@ def readClip(movie_file):
 def readExcel(movie_file):
     '''
     what we need from a clip's excel file:
-    {'clip', 'individual', 'bouts': [(start, end)], 'sheets': {sheet: legs marked}, 'num_legs'}
+    {'clip', 'individual', 'bouts': [(start, end)], 'sheets': {sheet: legs marked}, 'num_legs',
+     'times', 'speeds' (body lengths / sec in each frame, from the pathtracking sheet)}
     or None if the clip has no path_stats sheet (not analyzed yet)
     '''
     import openpyxl
@@ -103,6 +113,22 @@ def readExcel(movie_file):
                         num_legs = int(float(row[1])) or 8
                     except (TypeError, ValueError):
                         pass
+        times, speeds, moving = np.array([]), np.array([]), np.array([], dtype=bool)
+        if 'pathtracking' in wb.sheetnames:
+            rows = wb['pathtracking'].iter_rows(values_only=True)
+            header = list(next(rows, []))
+            if all(c in header for c in ['times', 'speed', 'lengths']):
+                columns = [header.index(c) for c in ['times', 'speed', 'lengths']]
+                columns.append(header.index('stops') if 'stops' in header else None)
+                data = np.array([[toFloat(r[c]) if c is not None and c < len(r) else 0 for c in columns]
+                                 for r in rows if r])
+                if len(data) > 0:
+                    body_length = np.nanmedian(data[:, 2])
+                    times = data[:, 0]
+                    speeds = data[:, 1] / body_length if body_length > 0 else np.full(len(data), np.nan)
+                    # moving = not stopped (the last frame has no speed), as in analyzeTrack.movingSpeeds
+                    moving = data[:, 3] == 0
+                    moving[-1] = False
         sheets = {}
         for sheet in wb.sheetnames:
             if sheetRange(sheet) is None:
@@ -115,7 +141,36 @@ def readExcel(movie_file):
     finally:
         wb.close()
     return {'clip': movie_file, 'individual': individualID(movie_file), 'bouts': bouts,
-            'sheets': sheets, 'num_legs': num_legs}
+            'sheets': sheets, 'num_legs': num_legs, 'times': times, 'speeds': speeds, 'moving': moving}
+
+def toFloat(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return np.nan
+
+def boutSpeed(info, start, end):
+    ''' average speed (body lengths / sec) from start to end, or nan '''
+    inside = (info['times'] >= start) & (info['times'] < end)
+    values = info['speeds'][inside] if len(info['speeds']) else []
+    values = values[np.isfinite(values)] if len(values) else values
+    return float(np.mean(values)) if len(values) else np.nan
+
+def closestPart(info, start, end, length, target):
+    ''' the part of a bout, length seconds long, whose average speed is closest to target '''
+    times, speeds = info['times'], info['speeds']
+    inside = np.where((times >= start) & (times <= end))[0]
+    if len(inside) < 2 or not np.isfinite(target):
+        return start, start + length
+    best, best_gap = start, np.inf
+    for i in inside:
+        if times[i] + length > end + 1e-6:
+            break
+        part = speeds[(times >= times[i]) & (times < times[i] + length)]
+        part = part[np.isfinite(part)]
+        if len(part) and abs(np.mean(part) - target) < best_gap:
+            best, best_gap = float(times[i]), abs(np.mean(part) - target)
+    return best, best + length
 
 def individualID(movie_file):
     stem = os.path.splitext(os.path.basename(movie_file))[0]
@@ -134,8 +189,8 @@ def findClips():
 
 def entry(info, start, end, bout, status, sheet=None):
     return {'individual': info['individual'], 'clip': info['clip'], 'start': round(start, 3), 'end': round(end, 3),
-            'duration': round(end - start, 3), 'cruise bout': bout, 'status': status,
-            'sheet': sheet or sheetName(start, end)}
+            'duration': round(end - start, 3), SPEED: round(boutSpeed(info, start, end), 3),
+            'cruise bout': bout, 'status': status, 'sheet': sheet or sheetName(start, end), 'info': info}
 
 def boutText(bout):
     return str(bout[0]) + '-' + str(bout[1])
@@ -188,26 +243,39 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                     continue
                 candidates.append(entry(info, s, e, boutText((s, e)), 'to do'))
 
+        # the animal's average speed while moving: every frame of all its clips in which it is
+        # not stopped (the speed the group cruise speed is based on, analyzeTrack.groupCruiseSpeed)
+        moving_speeds = []
+        for info in clips_by_animal[animal]:
+            if len(info['speeds']):
+                moving_speeds.extend(info['speeds'][info['moving']])
+        moving_speeds = np.array(moving_speeds, dtype=float)
+        moving_speeds = moving_speeds[np.isfinite(moving_speeds)]
+        average = float(np.mean(moving_speeds)) if len(moving_speeds) else np.nan
+
+        # closest to the average speed first (bouts without a speed last, longest first)
+        def gap(c):
+            return abs(c[SPEED] - average) if np.isfinite(c[SPEED]) and np.isfinite(average) else np.inf
+        candidates.sort(key=lambda c: (gap(c), -c['duration']))
+
         total = sum(b['duration'] for b in tracked)
         chosen = []
-        while total < max_seconds and candidates:
+        for c in candidates:
             room = max_seconds - total
-            too_long = [c for c in candidates if c['duration'] > room]
-            if too_long:  # the first part of a long bout fills up to the maximum
-                if room < MIN_PIECE:
-                    break
-                pick = min(too_long, key=lambda c: c['duration'])
-                candidates.remove(pick)
-                pick = dict(pick, end=round(pick['start'] + room, 3), duration=round(room, 3),
-                            sheet=sheetName(pick['start'], pick['start'] + room))
-            else:  # every bout fits: the longest whole bout
-                pick = max(candidates, key=lambda c: c['duration'])
-                candidates.remove(pick)
+            if room < MIN_PIECE:
+                break
+            if c['duration'] <= room:
+                pick = c
+            else:  # the part of this bout closest to the average speed
+                start, end = closestPart(c['info'], c['start'], c['end'], room, average)
+                pick = entry(c['info'], start, end, c['cruise bout'], 'to do')
             chosen.append(pick)
             total += pick['duration']
 
         bouts = sorted(tracked + chosen + passed_over, key=lambda b: (b['clip'], b['start']))
-        plan[animal] = {'bouts': bouts, 'total': round(total, 2), 'available': round(available, 2),
+        for b in bouts:
+            b.pop('info', None)
+        plan[animal] = {'bouts': bouts, 'total': round(total, 2), 'available': round(available, 2), 'speed': average,
                         'clips': len(clips_by_animal[animal])}
     return plan
 
@@ -230,8 +298,8 @@ def loadPlan(file_name=PLAN_FILE):
     with open(file_name, newline='') as f:
         rows = list(csv.DictReader(f))
     for row in rows:
-        for key in ['start', 'end', 'duration']:
-            row[key] = float(row[key])
+        for key in ['start', 'end', 'duration', SPEED]:
+            row[key] = toFloat(row.get(key))
     return rows
 
 def skippedBouts(file_name=PLAN_FILE):
@@ -261,7 +329,7 @@ def setStatus(clip, start, status, file_name=PLAN_FILE):
         if row['clip'] == os.path.basename(clip) and abs(row['start'] - start) < 1e-3:
             row['status'] = status
     with open(file_name, 'w', newline='') as f:
-        writer = csv.DictWriter(f, fieldnames=PLAN_COLUMNS)
+        writer = csv.DictWriter(f, fieldnames=PLAN_COLUMNS, extrasaction='ignore')
         writer.writeheader()
         writer.writerows(rows)
 
@@ -273,22 +341,26 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
     if len(plan) == 0:
         print('\nNo analyzed clips here: run autoTracker (and analyzeTrack) first')
         return
-    print('\nStep tracking plan: ' + str(min_seconds) + '-' + str(max_seconds) + ' s of cruising for each animal')
+    print('\nStep tracking plan: ' + str(min_seconds) + '-' + str(max_seconds) + ' s of cruising for each animal,')
+    print('choosing the bouts closest to each animal\'s average speed while moving')
+    print(cruiseDefinition())
     width = max(len(os.path.basename(b['clip'])) for b in planRows(plan)) if planRows(plan) else 20
     enough, short, todo_bouts = 0, [], 0
     for animal, p in plan.items():
         tracked = sum(b['duration'] for b in p['bouts'] if b['status'] in ['done', 'started'])
         todo = [b for b in p['bouts'] if b['status'] == 'to do']
         todo_bouts += len(todo)
-        print('\n  ' + animal + '   {:.1f} s planned ({:.1f} s tracked)   {:.1f} s of cruising in {} clip{}'.format(
-              p['total'], tracked, p['available'], p['clips'], '' if p['clips'] == 1 else 's'))
+        print('\n  ' + animal + '   {:.1f} s planned ({:.1f} s tracked)   {:.1f} s of cruising in {} clip{},'
+              ' average while moving {} body lengths/s'.format(p['total'], tracked, p['available'], p['clips'],
+                                                 '' if p['clips'] == 1 else 's', speedText(p['speed'])))
         for b in p['bouts']:
             part = '' if b['cruise bout'] in ['not a cruise bout', boutText((b['start'], b['end']))] \
-                else '   (first part of ' + b['cruise bout'] + ')'
+                else '   (part of ' + b['cruise bout'] + ')'
             if b['cruise bout'] == 'not a cruise bout':
                 part = '   (not a cruise bout)'
             print('     ' + MARKS[b['status']].ljust(10) + '  ' + os.path.basename(b['clip']).ljust(width) + '  ' +
-                  (str(b['start']) + '-' + str(b['end'])).ljust(15) + '{:5.1f} s'.format(b['duration']) + part)
+                  (str(b['start']) + '-' + str(b['end'])).ljust(15) + '{:5.1f} s'.format(b['duration']) +
+                  speedText(b[SPEED]).rjust(8) + ' BL/s' + part)
         if p['total'] >= min_seconds and len(todo) == 0:
             enough += 1
         if p['total'] < min_seconds:
@@ -299,6 +371,20 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
           ' with all planned bouts tracked, ' + str(todo_bouts) + ' bout' + ('' if todo_bouts == 1 else 's') + ' to do')
     if short:
         print('Not enough cruising for ' + str(min_seconds) + ' s: ' + ', '.join(short))
+
+def speedText(value):
+    return '{:.2f}'.format(value) if np.isfinite(value) else '-'
+
+def cruiseDefinition(folder='.'):
+    ''' how cruising is defined for the clips in this folder '''
+    path = os.path.join(folder, 'cruise_speed.txt')
+    if os.path.exists(path):
+        import analyzeTrack
+        speed = analyzeTrack.loadCruiseSpeed(folder)
+        if speed is not None:
+            return 'Cruising: group definition, at least ' + str(speed) + ' body lengths/s (cruise_speed.txt)'
+    return ('Cruising: standard definition (no stops, no turns). For the group definition, from the\n'
+            'average speed of all the animals here: trackBatch step 5, then g')
 
 def main(min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS, save=True):
     plan = makePlan(min_seconds=min_seconds, max_seconds=max_seconds)

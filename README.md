@@ -21,7 +21,8 @@ crittergait is the continuation of [enwudz/gait](https://github.com/enwudz/gait)
 - **More preparation tools:** cut videos into clips from saved clip times, crop images of the animal.
 - **Measuring by hand on a chosen frame:** one frame per clip is chosen automatically (the animal stretched out, straight and centred) and shown zoomed in for measuring.
 - **Faster leg tracking (frameStepper):** frames are read straight from the movie (no folder of saved frames), shown rotated head-up and zoomed in from the tracking data, in one window where holding a key scrolls. A step diagram shows every leg, and **j** jumps to just before the next expected foot-down or foot-up.
-- **Choosing bouts for step tracking:** `cruiseSummaries.py` picks cruise bouts so each animal gets up to 15 s of step tracking (at least 10 s), and trackBatch works through them with frameStepper.
+- **Choosing bouts for step tracking:** `cruiseSummaries.py` picks cruise bouts so each animal gets up to 15 s of step tracking (at least 10 s), pooled across its clips, choosing the bouts closest to the animal's average speed while moving. trackBatch works through them with frameStepper.
+- **Tracking by clicking:** `clickerTracker.py` clicks head and tail (or center) every 0.5 s in one zoomable window, saves as you go so you can carry on later, and gives the same columns as autoTracker, including head direction.
 - **Coordination analysis and step simulation:** `coordination.py`, `stepSimulator.py`.
 - **A test for the tracker:** `testAutoTracker.py`.
 
@@ -78,7 +79,7 @@ The menu is in three sections. For each step it shows how many clips (or bouts) 
      s  status of every clip      q  quit
 ```
 
-Step **8** (`cruiseSummaries.py`) chooses cruise bouts from each animal's clips so that it gets up to 15 s of step tracking while cruising (at least 10 s), and saves the plan in `step_tracking_plan.csv`. Step **9** works through the plan one bout at a time.
+Step **8** (`cruiseSummaries.py`) chooses cruise bouts from each animal's clips (closest to its average speed while moving first) so that it gets up to 15 s of step tracking while cruising (at least 10 s), and saves the plan in `step_tracking_plan.csv`. Step **9** works through the plan one bout at a time.
 
 To choose clips, type **n** (every clip not done yet), **a** (all), **3**, **2-5**, **5-** or **1,3,7**. `python trackBatch.py status` prints a table of what has been done for each clip.
 

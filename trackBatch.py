@@ -384,9 +384,10 @@ def runStep(step):
     elif script == 'clickerTracker.py':
         import clickerTracker
         import plotClip
+        checkScale()
         def run(f):
-            clickerTracker.main(f)
-            plotClip.main([f], 'track')
+            if clickerTracker.main(f):
+                plotClip.main([f], 'track')
 
     elif script == 'analyzeTrack.py':
         import analyzeTrack
@@ -439,7 +440,8 @@ def choosePlan():
     MAX_SECONDS of step tracking (cruiseSummaries), and save the plan
     '''
     print('\nchoose bouts: for each animal, cruise bouts with step tracking already count first;')
-    print('then whole bouts, or the first part of a long bout, are added up to the maximum.')
+    print('then the bouts closest to the animal\'s average speed while moving are added, up to the maximum')
+    print('(a bout too long to fit gives just the part closest to that speed).')
     entry = input('Seconds of step tracking per animal, min-max [' + str(cruiseSummaries.MIN_SECONDS) + '-' +
                   str(cruiseSummaries.MAX_SECONDS) + ']: ').strip()
     low, high = cruiseSummaries.MIN_SECONDS, cruiseSummaries.MAX_SECONDS
@@ -479,7 +481,8 @@ def runPlan(step):
                 print('  ' + animal + '  (' + str(round(total, 1)) + ' s)')
             print('  ' + str(i + 1).rjust(4) + '  ' + cruiseSummaries.MARKS[row['status']].ljust(10) + '  ' +
                   row['clip'].ljust(width) + '  ' + (str(row['start']) + '-' + str(row['end'])).ljust(15) +
-                  '{:5.1f} s'.format(row['duration']))
+                  '{:5.1f} s'.format(row['duration']) +
+                  cruiseSummaries.speedText(row.get(cruiseSummaries.SPEED, float('nan'))).rjust(8) + ' BL/s')
         todo = [i for i, row in enumerate(plan) if row['status'] == 'started'] + \
                [i for i, row in enumerate(plan) if row['status'] == 'to do']
         if todo:

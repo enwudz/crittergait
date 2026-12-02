@@ -51,7 +51,7 @@ The easiest way to run it is **trackBatch.py** (`python trackBatch.py` in the fo
 | 2 | splitMovie | Cuts the clips out of each original video, using the 'clip times' sheet of its Excel file in `original_videos/`. Drops clips shorter than 2.5 s and runs initializeClip on each one. Skips a video that has only one clip in a timeStamper file (usually means the times weren't typed in yet); clipMarker cuts single clips. |
 | t | timeStamper | The old way: makes the Excel file and a copy of the video with the time stamped on each frame, in `original_videos/` and `timestamped_videos/`. You then watch the time-stamped video, type clip start/end times into the 'clip times' sheet, and run splitMovie. |
 | 3 | autoTracker (+ analyzeTrack) | Automatic whole-animal tracking (details below). analyzeTrack runs automatically afterward. |
-| 4 | clickerTracker | Fallback when autoTracker fails: you click the animal every Nth frame and it fills in the frames between. |
+| 4 | clickerTracker | Fallback when autoTracker fails: you click the animal (head and tail, or its center) every 0.5 s, and it fills in the frames between (details below). |
 | 5 | analyzeTrack | Smooths the path (filtfilt) and works out speed, bearing, stops, turns, cruise bouts and the explore index. Default thresholds: a **stop** is moving less than 0.03 body lengths in 0.3 s (from 0.1 body lengths/s); a **turn** is a change of at least 28° in 0.3 s; a **cruise bout** is at least 3 s with no stop or turn. **% cruising** is the percentage of frames that are in cruise bouts (combineClips pools these over all of an individual's clips). Asks for a scale (from a micrometer image, a `*scale.txt` file, or typed in) the first time. Cruising can be defined for a **group** of animals (below). |
 | 6 | manual sizer (batchclipManualMeasurements) | Measures the animal by hand on **one automatically chosen frame per clip**. The frame is chosen from the tracking data: tracking ok and away from the edges; length near the animal's longest in the clip (within 10% of the 95th percentile); outline filling its bounding box (straight, not curled); near the centre. The frame is shown **zoomed in** on the animal. Drag a line for the length and press Enter, then do the same for the width (**r** = redo, **s** = skip the clip). Results go into `manual length (pixels)` and `manual width (pixels)` in `path_stats`, in full-size pixels. The frame is saved as `measured_frames/<clip>_measured_frame.png`, with a close-up showing your lines in `<clip>_measured_lines.png`. Clips tracked by clicking (clickerTracker) use their clicked measurements. |
 | 7 | grabCritter | Optional. Opens a measured frame (from step 6), asks you to draw a line from tail to head, then rotates and crops the image. Saves it to `cropped_images/`. |
@@ -175,20 +175,32 @@ analyzeTrack keeps all of these columns when it adds its own.
 - The heading check is no help while the animal is stopped, or if debris drifts along its own long axis.
 - A nearly white background can't show the animal if the light gets brighter, because it saturates.
 
+## clickerTracker.py, in detail
+
+**Run:** `python clickerTracker.py clip.mp4`, or step 4 in trackBatch. For clips that autoTracker can't follow (debris touching the animal, poor contrast).
+
+1. **What to click, and how often.** Click the **head and then the tail** (default: two clicks per frame), or just the **center** (one click). Head and tail give the position (the midpoint), the body length and the direction the head points, as autoTracker does, so frameStepper can show the animal head-up. By default you click every 0.5 s (the first and last frames are always included); it tells you how many clicks that is, and you can change it.
+2. **Clicking.** One window shows each frame fitted to the screen, with the path so far and the previous frame's clicks as faint circles. After the clicks on a frame, the next frame comes up. **b** (or Backspace) goes back a frame, **r** redoes this frame, **x** marks the animal as not visible, **z** zooms in (2×, 4×) around the animal, **m** chooses this frame for measuring, **q** (twice) stops.
+3. **Stopping and carrying on.** The clicks are saved as you go in `<clip>_clicks.json`. Run clickerTracker on the clip again and it offers to carry on where you stopped.
+4. **Filling in.** The frames between clicks are filled in along straight lines, by time. `tracking_status` is **ok** for clicked frames and the frames between them, and **lost** around frames marked **x** and before the first / after the last click.
+5. **Measuring.** The animal is measured on one frame, zoomed in (drag the length, Enter, then the width, Enter): the frame chosen with **m**, or else a clicked frame where it is stretched out. The width (and, for center clicks, the length) gives the body size and area. The measurement is saved in `path_stats`, as with the manual sizer.
+6. **Saving.** The `pathtracking` sheet has the same columns as autoTracker's, and analyzeTrack runs right away. In trackBatch, plotClip then opens on the clip so you can check the track.
+
 ## Choosing bouts for step tracking (cruiseSummaries.py), in detail
 
 **Run:** step 8 in trackBatch, or `python cruiseSummaries.py [min max]` in the folder (default 10 15). Run autoTracker and analyzeTrack first: the cruise bouts come from `path_stats`.
 
-Leg tracking is slow, so the aim is a fixed amount of step data during cruising for each animal: up to **15 s**, and at least **10 s**. Clips are pooled by animal (the part of the file name before the underscore, as in combineClips). For each animal:
+Leg tracking is slow, so the aim is a fixed amount of step data during cruising for each animal: up to **15 s**, and at least **10 s**. Cruising itself is defined by analyzeTrack, best with the **group definition** for the folder (step 5, then **g**: the speed threshold comes from the average speed of all the animals in the folder). The plan says which definition the clips use.
+
+Clips are pooled by animal (the part of the file name before the underscore, as in combineClips), so the seconds add up across all of an animal's clips: most clips have less than 10 s of cruising, and the plan usually combines bouts from several clips. For each animal:
 
 1. Bouts that already have step tracking (a `steptracking_` sheet) count first, whether or not they were in a plan.
-2. Then, while the animal has less than the maximum:
-   - if a bout is longer than the time still needed, the **first part** of the shortest such bout, just long enough to reach the maximum (at least 3 s), so the data come from one long stretch of walking;
-   - otherwise, the longest **whole bout**, and look again.
+2. The other bouts are ranked by how close their speed is to the **animal's average speed while moving** (every frame of all its clips in which it isn't stopped, in body lengths per second: the same speed the group cruise speed is based on), so the steps tracked are typical of how that animal walks.
+3. In that order, whole bouts are added while they fit within the maximum. A bout too long to fit gives just the part (the time still needed, at least 3 s) whose speed is closest to the average.
 
 So every animal gets 15 s if its clips have that much cruising. Animals with less than the minimum are flagged.
 
-The plan is shown for each animal (✓ done, … started, ▸ to do, ✗ skipped), with the seconds planned, the seconds tracked and the seconds of cruising in all of its clips. Animals without enough cruising for the minimum are listed at the end. You can change the minimum and maximum before the plan is made. trackBatch saves the plan in `step_tracking_plan.csv` (one row per bout: animal, clip, start, end, duration, the cruise bout it comes from, status, sheet name).
+The plan is shown for each animal (✓ done, … started, ▸ to do, ✗ skipped), with the seconds planned, the seconds tracked, the seconds of cruising in all of its clips, its average speed while moving, and the speed of each bout. Animals without enough cruising for the minimum are listed at the end. You can change the minimum and maximum before the plan is made. trackBatch saves the plan in `step_tracking_plan.csv` (one row per bout: animal, clip, start, end, duration, speed, the cruise bout it comes from, status, sheet name).
 
 **Step 9** lists the bouts in the plan, with their status brought up to date from the Excel files (**done** = every leg has marks, **started** = some legs do). **Enter** opens frameStepper on the next bout to do (started bouts first), a number opens that bout, **x3** skips bout 3 (for example, if the legs can't be seen), **o** opens any clip that's not in the plan, and **b** goes back to the menu. After a skip, run step 8 again: the skipped bout is left out and another one is chosen for that animal. Step 8 also tells you when there are animals with new analyzed clips that aren't in the plan yet.
 
