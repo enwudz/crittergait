@@ -265,38 +265,43 @@ def coordinationPlots(collected_coordinates):
         ipsis = [coordinates3d[i][1] for i in np.arange(len(coordinates3d))]
         f = threeHeatMaps([duty_factors, contras, ipsis], ['Duty Factor', 'Contralateral','Ipsilateral'])
         plt.show()
-    
-    contra_one_side = params['contra one side']
-    plot_grid = params['plot grid']
-    plot_top_icp = params['plot top icp']
+
+    f = plt.figure(figsize=(7,6))
+    ax = f.add_subplot([0.12, 0.12, 0.6, 0.78])
+    dutyfactor_ax = f.add_subplot([0.72, 0.12, 0.2, 0.78])
+    drawCoordinatedLegs(ax, dutyfactor_ax, collected_coordinates)
+    plt.show()
+
+def drawCoordinatedLegs(ax, dutyfactor_ax, collected_coordinates):
+    '''
+    draw the coordinated legs plot on axes you provide: heat map of contralateral vs.
+    ipsilateral swing offsets (ax), and the distribution of duty factors (dutyfactor_ax)
+    '''
+    params = setupParameters()
+    duty_factors = collected_coordinates['duty factors']
     plot_scatter = params['plot scatter']
     coordinated_legs = collected_coordinates['coordinated legs']
     icp_threshold = params['icp threshold']
-    best_offset_intersection = collected_coordinates['best 2d point']
     contras = collected_coordinates['contralateral phase offsets']
     ipsis = collected_coordinates['ipsilateral phase offsets']
-    f = plt.figure(figsize=(7,6))
-    ax = f.add_subplot([0.12, 0.12, 0.6, 0.78])
     ax, tick_locations, tick_labels = plotOffsetHeatMap(ax, coordinated_legs, 
                                                         contras,
                                                         ipsis, 
                                                         icp_threshold, 
-                                                        contra_one_side, 'Grays')
-    if plot_grid:
+                                                        params['contra one side'], 'Grays')
+    if params['plot grid']:
         ax = overlayGrid(ax, len(coordinated_legs))
-    if plot_top_icp:
-        ax = plotPointCircle(ax, best_offset_intersection, icp_threshold)
+    if params['plot top icp']:
+        ax = plotPointCircle(ax, collected_coordinates['best 2d point'], icp_threshold)
     if plot_scatter:
         ax.scatter(contras,ipsis,s=10,c='m')
 
-    # duty factor histogram on right
-    dutyfactor_ax = f.add_subplot([0.72, 0.12, 0.2, 0.78])
+    # duty factor density on the right
     if plot_scatter:
         xs = np.zeros(len(duty_factors))
         dutyfactor_ax.scatter(xs,duty_factors,s=20,c='m')
-    dutyfactor_ax = verticalDensityPlot(dutyfactor_ax, duty_factors, tick_locations, tick_labels)
-
-    plt.show()
+    verticalDensityPlot(dutyfactor_ax, duty_factors, tick_locations, tick_labels)
+    return ax, dutyfactor_ax
 
 def specialLegs(collected_coordinates, gait_df, step_df, print_report, do_plots):
 
@@ -437,16 +442,22 @@ def analyzeSpecialLegCoordination(species, special_phase_offsets, special_duty_f
     return special_analyzed_coordinates
 
 def plotSpecialLegs(special_collected_coordinates, special_analyzed_coordinates):
+    f, ax = plt.subplots(1,1,figsize=(6,6))
+    drawSpecialLegs(ax, special_collected_coordinates, special_analyzed_coordinates)
+    plt.show()
+
+def drawSpecialLegs(ax, special_collected_coordinates, special_analyzed_coordinates):
+    ''' draw the special legs plot (contralateral offset vs. duty factor) on an axes you provide '''
     params = setupParameters()
     contras = special_collected_coordinates['special leg contralateral phase offsets']
     dutyfactors = special_collected_coordinates['special leg duty factors']
     circlecenter = special_analyzed_coordinates['contra offset vs duty factor top point']
     contra_duty_threshold = special_analyzed_coordinates['threshold distance to top point']
-    ax = heatmapOffsetDutyfactor(contras, dutyfactors)
+    ax = heatmapOffsetDutyfactor(contras, dutyfactors, ax=ax)
     ax = plotPointCircle(ax, circlecenter, contra_duty_threshold)
     if params['plot scatter']:
         ax.scatter(contras, dutyfactors, s=15, c='m')
-    plt.show()
+    return ax
     
 def printDict(my_dict):
     # print out data to see what is up
@@ -826,12 +837,13 @@ def closestPoint(point,coordinates):
 
 #### functions for special legs
 
-def heatmapOffsetDutyfactor(single_side_proportions, dutyfactors, colormap_name = 'Grays'):
+def heatmapOffsetDutyfactor(single_side_proportions, dutyfactors, colormap_name = 'Grays', ax=None):
 
     cmap = plt.get_cmap(colormap_name) 
     ax_background = cmap(0)   
 
-    f,ax = plt.subplots(1,1,figsize=(6,6))
+    if ax is None:
+        f,ax = plt.subplots(1,1,figsize=(6,6))
     ax = sns.kdeplot(ax=ax, x=single_side_proportions, y=dutyfactors, 
                     fill=True, cmap=colormap_name, thresh=0, levels=50, warn_singular=False)
     # ax.scatter(contra_swing_offset_proportions, ipsi_swing_offset_proportions) # testing

@@ -284,26 +284,32 @@ def drawGaitStyles(fig, clip, state):
         gaitFunctions.icpPercentagesPlot(coord_ax, [clip.excel_file], 'coordinated')
 
 def drawSwingOffsets(fig, clip, state):
-    ''' the coordination analysis makes its own figures; show them in separate windows '''
+    '''
+    coordination (swing offsets): coordinated legs on the left (heat map of contralateral
+    vs. ipsilateral offsets, with duty factors beside it); special legs (e.g. the 4th
+    pair of a tardigrade) on the right, if the animal has them
+    '''
     import coordination
-    for f in state.get('extra_figures', []):  # close the windows from last time
-        plt.close(f)
-    before = set(plt.get_fignums())
-    real_show = plt.show
-    plt.show = lambda *args, **kwargs: None  # coordination calls plt.show(); don't stop here
-    try:
-        coordination.main(clip.species, clip.step_df, clip.gait_df, do_plots=True)
-    finally:
-        plt.show = real_show
-    new_figures = [plt.figure(n) for n in sorted(set(plt.get_fignums()) - before)]
-    state['extra_figures'] = new_figures
-    if state.get('interactive', False):
-        for f in new_figures:
-            f.show()
-    message = 'The swing offset (coordination) plots open in their own window'
-    if len(new_figures) != 1:
-        message += 's (' + str(len(new_figures)) + ')'
-    fig.text(0.5, 0.5, message, ha='center', va='center', fontsize=12)
+    results = coordination.main(clip.species, clip.step_df, clip.gait_df, do_plots=False)
+    has_special = 'special leg contralateral phase offsets' in results
+    if has_special:
+        offsets_ax = fig.add_axes([0.06, 0.12, 0.33, 0.76])
+        dutyfactor_ax = fig.add_axes([0.40, 0.12, 0.07, 0.76])
+        special_ax = fig.add_axes([0.58, 0.12, 0.38, 0.76])
+    else:
+        offsets_ax = fig.add_axes([0.2, 0.12, 0.45, 0.76])
+        dutyfactor_ax = fig.add_axes([0.66, 0.12, 0.1, 0.76])
+    coordination.drawCoordinatedLegs(offsets_ax, dutyfactor_ax, results)
+    offsets_ax.set_title('Coordinated legs (' + str(results['num analyzed steps']) + ' steps)', fontsize=14)
+    # the heat map keeps equal scales, so it is narrower than its space: put the duty
+    # factors right beside it, the same height (y labels in the gap between them)
+    offsets_ax.apply_aspect()
+    box = offsets_ax.get_position()
+    df_box = dutyfactor_ax.get_position()
+    dutyfactor_ax.set_position([box.x1 + 0.06 * fig.width, box.y0, df_box.width, box.height])
+    if has_special:
+        coordination.drawSpecialLegs(special_ax, results, results)
+        special_ax.set_title('Special legs (' + str(results['special leg num analyzed steps']) + ' steps)', fontsize=14)
 
 # the plots, in menu order:  key, name, description, needs step data, draw function, size when saved
 VIEWS = [
@@ -316,7 +322,7 @@ VIEWS = [
     ('7', 'speed vs. steps', 'speed vs. step parameters',          True,  drawSpeedSteps,     (14, 3.5)),
     ('8', 'metachronal lag', 'back-to-front swing delay',          True,  drawMetachronalLag, (8, 3.5)),
     ('9', 'gait styles',     'proportions of gait styles',         True,  drawGaitStyles,     (8, 6)),
-    ('0', 'swing offsets',   'coordination (own windows)',         True,  drawSwingOffsets,   (8, 6)),
+    ('0', 'swing offsets',   'coordinated and special legs',       True,  drawSwingOffsets,   (13, 6)),
 ]
 VIEW_NAMES = [v[1] for v in VIEWS]
 OLD_NAMES = {'coordination': 'swing offsets'}
@@ -348,20 +354,10 @@ def savePlot(clip, view_name, folder=PLOT_FOLDER, state=None):
     stem = os.path.join(folder, clip.name + '_' + view_name.replace(' ', '_').replace('.', ''))
     fig = plt.figure(figsize=size)
     draw(PlotArea(fig), clip, state)
-    saved = []
-    if view_name == 'swing offsets':
-        plt.close(fig)
-        for k, f in enumerate(state.get('extra_figures', [])):
-            filename = stem + '_' + str(k + 1) + '.png'
-            f.savefig(filename, dpi=150, bbox_inches='tight')
-            plt.close(f)
-            saved.append(filename)
-    else:
-        fig.suptitle(clip.name + ' - ' + view_name, fontsize=11)
-        fig.savefig(stem + '.png', dpi=150, bbox_inches='tight')
-        plt.close(fig)
-        saved.append(stem + '.png')
-    return saved
+    fig.suptitle(clip.name + ' - ' + view_name, fontsize=11)
+    fig.savefig(stem + '.png', dpi=150, bbox_inches='tight')
+    plt.close(fig)
+    return [stem + '.png']
 
 def saveAllPlots(clip, folder=PLOT_FOLDER):
     saved = []
