@@ -150,6 +150,8 @@ def chooseMeasurementFrame(pathtracking, frame_width, frame_height):
     ok = np.ones(len(lengths), bool)
     if 'tracking_status' in pathtracking.columns:
         ok &= pathtracking['tracking_status'].values == 'ok'
+    elif 'path_status' in pathtracking.columns:  # older clips: judged from the path by analyzeTrack
+        ok &= pathtracking['path_status'].values == 'ok'
     body_length = np.median(lengths[ok]) if ok.any() else np.median(lengths)
     margin = 0.6 * body_length
     ok &= (x > margin) & (x < frame_width - margin) & (y > margin) & (y < frame_height - margin)

@@ -141,6 +141,16 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
     # get vector for turns
     filtered_bearings, bearing_changes, turns = getTurns(frametimes, stops, bearings, time_increment, turn_threshold)
 
+    # tracking confidence for clips tracked before autoTracker gave each frame a status:
+    # judge each frame from the path (size, jump, edge), saved as path_status
+    if 'tracking_status' in tracked_data.columns:
+        path_status = None
+        confidence_method = 'tracker: frames with status ok'
+    else:
+        frame_width, frame_height = frameSize(movie_file)
+        path_status = pathTrackingStatus(tracked_data, filtered_bearings, frame_width, frame_height)
+        confidence_method = PATH_CONFIDENCE + ('' if frame_width else '; frame size unknown, so no edge check')
+
     # group definition of cruising: frames slower than the group cruise speed are not cruising
     if cruise_speed is not None:
         window_speed = windowSpeed(frametimes, smoothedx, smoothedy, time_increment) / np.median(lengths)  # body lengths / sec
@@ -173,6 +183,8 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
          'bearings': bearings, 'filtered_bearings': filtered_bearings,
          'bearing_changes':bearing_changes, 'stops':stops, 'turns':turns, 'too_slow':too_slow,
          uncertainty_col:uncertainties}
+    if path_status is not None:
+        d['path_status'] = path_status
     # keep any other per-frame columns from autoTracker (tracking_status, body_bearing, head_x, ...)
     for col in tracked_data.columns:
         if col not in d.keys():
@@ -193,11 +205,17 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
     num_turns = len(gaitFunctions.oneRuns(turns))
     num_stops = len(gaitFunctions.oneRuns(stops))
     cumulative_bearings = np.sum(np.abs(bearing_changes))
-    try:
-        tracking_confidence = gaitFunctions.getTrackingConfidence(uncertainties, pixel_threshold)
-    except:
-        tracking_confidence = 100
-        pixel_threshold = 100
+    if path_status is not None:
+        tracking_confidence = round(100 * np.mean(path_status == 'ok'), 2)
+        problems = {s: int(np.sum(path_status == s)) for s in ['edge', 'size', 'jump'] if np.any(path_status == s)}
+        print(' ... Tracking confidence (path-based): ' + str(tracking_confidence) + '%' +
+              (' (' + ', '.join(str(v) + ' ' + k for k, v in problems.items()) + ' frames)' if problems else ''))
+    else:
+        try:
+            tracking_confidence = gaitFunctions.getTrackingConfidence(uncertainties, pixel_threshold)
+        except:
+            tracking_confidence = 100
+            pixel_threshold = 100
         
     #### print out some info about this clip
     print('\n ... Clip duration: ' + str(np.round(clip_duration,1)) + ' secs, normalized speed: ' + 
@@ -298,7 +316,7 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
                   '# cruise bouts', 'total duration cruising', 'total distance cruising',
                   'cruise bout durations', 'cruise bout timing', 'average cruising speed', 'cruising bodylengths/sec',
                   'cumulative bearings','bearings during cruising','bin duration',
-                  'pixel threshold','tracking confidence',
+                  'pixel threshold','tracking confidence','tracking confidence method',
                   'cruise definition', 'cruise speed threshold (bodylengths/sec)']
     vals = [scale, unit, median_area_pixels, median_area_scaled,
             median_length_pixels, median_length_scaled, manual_length,
@@ -310,7 +328,7 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
             num_cruise_bouts, cruise_bout_total_duration, cruise_bout_total_distance, 
             durations_string, timing_string, average_cruising_speed_scaled, cruising_bodylength_speed,
             cumulative_bearings, total_cruising_degrees, time_increment, 
-            pixel_threshold, tracking_confidence,
+            pixel_threshold, tracking_confidence, confidence_method,
             cruise_definition, cruise_speed if cruise_speed is not None else np.nan]
     
     path_stats = zip(parameters, vals)
@@ -320,6 +338,75 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
         df2.to_excel(writer, index=False, sheet_name='path_stats')
             
     return df, df2
+
+PATH_CONFIDENCE = 'path-based: size, jump, edge (no check for other animals)'
+
+def pathTrackingStatus(tracked_data, bearings, frame_width, frame_height):
+    '''
+    For clips tracked before autoTracker gave each frame a status (old autoTracker, which
+    flagged any frame with more than one object, even a speck of debris): judge each frame
+    from the tracked path alone, with the same rules autoTracker uses now -
+        edge = the body reaches the edge of the picture (from its length, width and heading)
+        size = area far from the animal's usual area (4 robust SDs of log(area), at least 25%)
+        jump = moved more than half a body length since the last frame
+    Other animal-sized objects ('lookalike', 'ambiguous') can only be seen in the video,
+    so they are not checked. Returns an array of 'ok' / 'edge' / 'size' / 'jump'.
+    '''
+    n = len(tracked_data)
+    status = np.array(['ok'] * n, dtype=object)
+    x = tracked_data['xcoords'].values.astype(float)
+    y = tracked_data['ycoords'].values.astype(float)
+    lengths = tracked_data['lengths'].values.astype(float)
+    widths = tracked_data['widths'].values.astype(float)
+    areas = tracked_data['areas'].values.astype(float)
+    body_length = np.nanmedian(lengths)
+
+    edge = np.zeros(n, bool)
+    if frame_width and frame_height:
+        heading = np.radians(np.asarray(bearings, dtype=float))  # direction of travel ~ body axis
+        reach_x = 0.5 * lengths * np.abs(np.sin(heading)) + 0.5 * widths * np.abs(np.cos(heading))
+        reach_y = 0.5 * lengths * np.abs(np.cos(heading)) + 0.5 * widths * np.abs(np.sin(heading))
+        edge = (x - reach_x <= 2) | (y - reach_y <= 2) | (x + reach_x >= frame_width - 3) | (y + reach_y >= frame_height - 3)
+
+    usable = (areas > 0) & ~edge
+    if not usable.any():
+        usable = areas > 0
+    size = np.zeros(n, bool)
+    if usable.any():
+        log_areas = np.log(areas[usable])
+        mad = np.median(np.abs(log_areas - np.median(log_areas)))
+        size_tolerance = max(1.25, np.exp(4 * 1.4826 * mad))
+        with np.errstate(divide='ignore', invalid='ignore'):
+            ratio = areas / np.exp(np.median(log_areas))
+        size = (ratio < 1 / size_tolerance) | (ratio > size_tolerance)
+
+    step = np.r_[0, np.hypot(np.diff(x), np.diff(y))]
+    jump = step > 0.5 * body_length
+
+    status[size] = 'size'
+    status[edge] = 'edge'
+    status[jump] = 'jump'
+    return status
+
+def frameSize(movie_file):
+    ''' (width, height) of the video in pixels, from the identity sheet or the movie, or (None, None) '''
+    try:
+        info = gaitFunctions.loadIdentityInfo(movie_file, os.path.splitext(movie_file)[0] + '.xlsx')
+        width, height = float(info.get('width', 0) or 0), float(info.get('height', 0) or 0)
+        if width > 0 and height > 0:
+            return width, height
+    except Exception:
+        pass
+    try:
+        import cv2
+        vid = cv2.VideoCapture(movie_file)
+        width, height = vid.get(cv2.CAP_PROP_FRAME_WIDTH), vid.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        vid.release()
+        if width > 0 and height > 0:
+            return width, height
+    except Exception:
+        pass
+    return None, None
 
 def cruiseBouts(turns, stops, too_slow=None):
     ''' runs of frames with no turns, no stops (and not too slow, for the group definition) '''
