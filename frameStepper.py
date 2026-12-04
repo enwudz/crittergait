@@ -444,13 +444,18 @@ class FrameStepper:
 
     def drawHelp(self, picture, k=1):
         ''' k = pixels per point '''
-        top, line = 20, 29
-        right = min(picture.shape[1] - 16 * k, 800 * k)
+        top, line, size, margin = 20, 29, 0.58, 14
+        # the box fits the longest line; smaller text if the picture is too narrow for it
+        widest = max(cv2.getTextSize(text, FONT, size, 2)[0][0] for text in HELP)  # in points
+        room = picture.shape[1] / k - 16 - 16 - 2 * margin
+        if widest > room:
+            line, size, widest = line * room / widest, size * room / widest, room
+        right = (16 + 2 * margin + widest) * k
         cv2.rectangle(picture, (int(16 * k), int(top * k)), (int(right), int((top + line * len(HELP) + 18) * k)), DARK, -1)
         for i, text in enumerate(HELP):
             bold = not text.startswith(' ')
-            cv2.putText(picture, text, (int(30 * k), int((top + 28 + line * i) * k)), FONT, 0.58 * k,
-                        (120, 220, 255) if bold else (255, 255, 255), int((2 if bold else 1) * k), cv2.LINE_AA)
+            cv2.putText(picture, text, (int((16 + margin) * k), int((top + 28 + line * i) * k)), FONT, size * k,
+                        (120, 220, 255) if bold else (255, 255, 255), max(1, int((2 if bold else 1) * k)), cv2.LINE_AA)
 
     def frameToX(self, k, width):
         return int(self.LEFT + (width - self.LEFT - 10) * k / max(len(self.frames) - 1, 1))
