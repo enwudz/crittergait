@@ -116,6 +116,15 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
         uncertainties = np.zeros(len(frametimes))
         uncertainty_col = 'uncertainty'
         pixel_threshold = 0
+
+    # body length and width (pixels): the manual measurement if there is one (tracking can
+    # miss parts of the animal, especially pale ones, and underestimate its size), else the
+    # median tracked size. Used for stops, speeds in body lengths, and the edge check.
+    body_length_pixels = manualSize(manual_length, lengths)
+    body_width_pixels = manualSize(manual_width, widths)
+    if body_length_pixels != np.median(lengths):
+        print(' ... using the manual body length (' + str(round(body_length_pixels, 1)) + ' pixels; tracked median ' +
+              str(round(np.median(lengths), 1)) + ')')
         
     
     # get coordinates of centroids at every frame    
@@ -135,7 +144,7 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
     distance, speed, cumulative_distance, bearings = distanceSpeedBearings(frametimes, smoothedx, smoothedy)
     
     # get vector for stops
-    distance_threshold = np.median(lengths) * stop_threshold # this is in pixels
+    distance_threshold = body_length_pixels * stop_threshold # this is in pixels
     stops = getStops(frametimes, smoothedx, smoothedy, time_increment, distance_threshold)
     
     # get vector for turns
@@ -148,12 +157,20 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
         confidence_method = 'tracker: frames with status ok'
     else:
         frame_width, frame_height = frameSize(movie_file)
-        path_status = pathTrackingStatus(tracked_data, filtered_bearings, frame_width, frame_height)
+        path_status = pathTrackingStatus(tracked_data, filtered_bearings, frame_width, frame_height,
+                                         body_length_pixels, body_width_pixels)
         confidence_method = PATH_CONFIDENCE + ('' if frame_width else '; frame size unknown, so no edge check')
+
+    # frames where the animal is partly out of view (touches the edge of the picture) are
+    # not cruising: legs may be cut off, so they cannot be used for step tracking
+    if 'tracking_status' in tracked_data.columns:
+        at_edge = (tracked_data['tracking_status'].astype(str).values == 'edge').astype(float)
+    else:
+        at_edge = (path_status == 'edge').astype(float)
 
     # group definition of cruising: frames slower than the group cruise speed are not cruising
     if cruise_speed is not None:
-        window_speed = windowSpeed(frametimes, smoothedx, smoothedy, time_increment) / np.median(lengths)  # body lengths / sec
+        window_speed = windowSpeed(frametimes, smoothedx, smoothedy, time_increment) / body_length_pixels  # body lengths / sec
         too_slow = (window_speed < cruise_speed).astype(float)
     else:
         too_slow = np.zeros(len(frametimes))
@@ -170,11 +187,11 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
     
     # get medians for critter size: area and length
     median_area_pixels = np.median(areas)
-    median_length_pixels = np.median(lengths)
-    median_width_pixels = np.median(widths)
+    median_length_pixels = body_length_pixels
+    median_width_pixels = body_width_pixels
     median_area_scaled = np.median(areas) / scale**2
-    median_length_scaled = np.median(lengths) / scale
-    median_width_scaled = np.median(widths) / scale
+    median_length_scaled = body_length_pixels / scale
+    median_width_scaled = body_width_pixels / scale
     
     ### add all tracking vectors to the excel file, 'pathtracking' tab
     d = {'times':frametimes, 'xcoords':xcoords, 'ycoords':ycoords, 'areas':areas, 'lengths':lengths, 'widths':widths,
@@ -229,14 +246,14 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
         print('\n ... Assuming this is 100% cruising')
         cruise_definition = 'whole clip'
     elif cruise_speed is not None:
-        cruise_definition = ('group: at least ' + str(round(cruise_speed, 4)) + ' body lengths/sec, no stops, no turns, for ' +
-                             str(cruise_bout_threshold) + '+ sec')
+        cruise_definition = ('group: at least ' + str(round(cruise_speed, 4)) + ' body lengths/sec, no stops, no turns, ' +
+                             'not at the edge, for ' + str(cruise_bout_threshold) + '+ sec')
         print('\n ... Cruising (' + cruise_definition + ')')
     else:
-        cruise_definition = ('standard: no stops, no turns, for ' + str(cruise_bout_threshold) + '+ sec')
+        cruise_definition = ('standard: no stops, no turns, not at the edge, for ' + str(cruise_bout_threshold) + '+ sec')
         print('\n ... Cruise threshold is >' + str(stop_threshold) + ' body lengths' + 
             ' and <' + str(turn_threshold) + '˚ turn in ' + str(time_increment) + ' seconds' )
-    cruise_bouts = cruiseBouts(turns, stops, too_slow)
+    cruise_bouts = cruiseBouts(turns, stops, too_slow, None if all_cruise else at_edge)
     cruise_bout_timing = []
     cruise_bout_durations = []
     speeds_during_cruising = []
@@ -262,7 +279,7 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
             cruise_bout_total_distance += np.sum(distance[start_idx:end_idx])/scale
             num_cruising_frames +=  (end_idx - start_idx)
 
-    # % cruising = % of frames in cruise bouts (at least 3 s with no stop, no turn, not too slow)
+    # % cruising = % of frames in cruise bouts (at least 3 s with no stop, no turn, not too slow, not at the edge)
     cruising_proportion = np.round(num_cruising_frames * 100 / len(frametimes), 2)
 
     #### convert cruising speed with scale
@@ -341,7 +358,15 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
 
 PATH_CONFIDENCE = 'path-based: size, jump, edge (no check for other animals)'
 
-def pathTrackingStatus(tracked_data, bearings, frame_width, frame_height):
+def manualSize(manual, tracked):
+    ''' a manual measurement (pixels) if there is a valid one, else the median of the tracked values '''
+    try:
+        manual = float(manual)
+    except (TypeError, ValueError):
+        manual = np.nan
+    return manual if np.isfinite(manual) and manual > 0 else float(np.median(tracked))
+
+def pathTrackingStatus(tracked_data, bearings, frame_width, frame_height, body_length=None, body_width=None):
     '''
     For clips tracked before autoTracker gave each frame a status (old autoTracker, which
     flagged any frame with more than one object, even a speck of debris): judge each frame
@@ -351,6 +376,8 @@ def pathTrackingStatus(tracked_data, bearings, frame_width, frame_height):
         jump = moved more than half a body length since the last frame
     Other animal-sized objects ('lookalike', 'ambiguous') can only be seen in the video,
     so they are not checked. Returns an array of 'ok' / 'edge' / 'size' / 'jump'.
+    body_length, body_width (pixels, e.g. manual measurements): used for the edge check
+    and jumps instead of the tracked size in each frame, if given
     '''
     n = len(tracked_data)
     status = np.array(['ok'] * n, dtype=object)
@@ -359,6 +386,10 @@ def pathTrackingStatus(tracked_data, bearings, frame_width, frame_height):
     lengths = tracked_data['lengths'].values.astype(float)
     widths = tracked_data['widths'].values.astype(float)
     areas = tracked_data['areas'].values.astype(float)
+    if body_length is not None and body_length > 0:
+        lengths = np.full(n, float(body_length))  # for the edge check
+    if body_width is not None and body_width > 0:
+        widths = np.full(n, float(body_width))
     body_length = np.nanmedian(lengths)
 
     edge = np.zeros(n, bool)
@@ -408,11 +439,16 @@ def frameSize(movie_file):
         pass
     return None, None
 
-def cruiseBouts(turns, stops, too_slow=None):
-    ''' runs of frames with no turns, no stops (and not too slow, for the group definition) '''
+def cruiseBouts(turns, stops, too_slow=None, at_edge=None):
+    '''
+    runs of frames with no turns, no stops, not at the edge of the picture
+    (and not too slow, for the group definition)
+    '''
     not_cruising = turns + stops
     if too_slow is not None:
         not_cruising = not_cruising + too_slow
+    if at_edge is not None:
+        not_cruising = not_cruising + at_edge
     cruise_bouts = gaitFunctions.zeroRuns(not_cruising)
     return cruise_bouts
 
@@ -470,6 +506,12 @@ def movingSpeeds(movie_file):
     excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
     df = pd.read_excel(excel_file, sheet_name='pathtracking')
     body_length = np.median(df['lengths'].values)
+    try:  # the body length analyzeTrack used (the manual one, if measured)
+        saved = float(gaitFunctions.loadPathStats(movie_file).get('body length (pixels)', np.nan))
+        if np.isfinite(saved) and saved > 0:
+            body_length = saved
+    except Exception:
+        pass
     speed = df['speed'].values[:-1] / body_length  # last frame has no speed
     moving = df['stops'].values[:-1] == 0
     total_bodylengths = np.sum(df['distance'].values) / body_length

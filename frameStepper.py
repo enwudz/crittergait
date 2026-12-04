@@ -10,7 +10,8 @@ usage:
 Frames are read straight from the movie (no folder of saved frames) and kept in
 memory, so moving back and forth is quick, and holding a key down scrolls.
 The animal is shown rotated head-up and zoomed in, using the tracking data
-(autoTracker / analyzeTrack); v switches to the whole frame.
+(autoTracker / analyzeTrack); v switches to the whole frame. Grey areas are outside
+the video (e.g. the rear end before the animal has fully entered the field of view).
 
 Track one leg at a time:
   - step through the frames, press d when the foot goes down and u when it comes up
@@ -52,13 +53,14 @@ RED = (0, 0, 220)
 GREEN = (40, 150, 40)
 ORANGE = (0, 140, 255)
 SWING = (70, 70, 70)
+OUTSIDE = (150, 150, 150)  # parts of the rotated view that are outside the video
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 ARROWS = {  # arrow key codes differ between Mac, Linux and Windows
     'left': [63234, 65361, 2424832], 'right': [63235, 65363, 2555904],
     'up': [63232, 65362, 2490368], 'down': [63233, 65364, 2621440]}
 SPEEDS = [0.1, 0.25, 0.5, 1]
-ZOOMS = [1.2, 0.9, 1.6, 2.4]   # height of the rotated view, in body lengths (z cycles through them)
+ZOOMS = [1.4, 1.0, 1.8, 2.6]   # height of the rotated view, in body lengths (z cycles through them)
 
 HELP = ['MARKING STEPS (one leg at a time)',
         '  d   foot DOWN here (stance starts)     u   foot UP here (swing starts)',
@@ -71,7 +73,7 @@ HELP = ['MARKING STEPS (one leg at a time)',
         '  space   play / pause     [  ]   slower / faster',
         '  click on the step diagram to go there',
         'VIEW',
-        '  v   rotated (head up) / whole frame      z   zoom (1.2, 0.9, 1.6, 2.4 body lengths)',
+        '  v   rotated (head up) / whole frame      z   zoom (1.4, 1.0, 1.8, 2.6 body lengths)',
         '  s   save now     q / Esc   save and quit     h   hide this help',
         'A leg that never moves: d on the first frame, u on the last.']
 
@@ -167,7 +169,16 @@ def viewGeometry(pathtracking, path_stats, first, last):
     '''
     all_times = pathtracking['times'].values.astype(float)
     fps = 1 / np.median(np.diff(all_times))
-    body_length = float(path_stats.get('body length (pixels)', 0) or 0)
+    # a manual measurement is more reliable than the tracked length (which can miss
+    # parts of the animal, making the view too small and cutting off the ends)
+    body_length = 0
+    for key in ['manual length (pixels)', 'body length (pixels)']:
+        try:
+            body_length = float(path_stats.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            body_length = 0
+        if body_length > 0:
+            break
     if not body_length > 0 and 'lengths' in pathtracking.columns:
         body_length = float(np.nanmedian(pathtracking['lengths'].values))
     x_column = 'smoothed_x' if 'smoothed_x' in pathtracking.columns else 'xcoords'
@@ -186,15 +197,38 @@ def viewGeometry(pathtracking, path_stats, first, last):
               if bearing is not None else np.zeros(last - first + 1))
     return np.column_stack([cx, cy]), angles, body_length
 
-def rotatedView(frame, center, angle, body_lengths_tall, body_length, width, height):
-    ''' the animal centred, head up, with body_lengths_tall body lengths from top to bottom '''
+def rotationMatrix(center, angle, body_lengths_tall, body_length, width, height):
+    ''' movie frame -> rotated view (animal centred, head up, body_lengths_tall body lengths top to bottom) '''
     box = max(150, body_lengths_tall * body_length)
     cx, cy = center
     matrix = cv2.getRotationMatrix2D((float(cx), float(cy)), float(angle), height / box)
     matrix[0, 2] += width / 2 - cx
     matrix[1, 2] += height / 2 - cy
+    return matrix
+
+def rotatedView(frame, center, angle, body_lengths_tall, body_length, width, height):
+    ''' the animal centred, head up; anything outside the video is grey '''
+    matrix = rotationMatrix(center, angle, body_lengths_tall, body_length, width, height)
     return cv2.warpAffine(frame, matrix, (int(width), int(height)), flags=cv2.INTER_LINEAR,
-                          borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=OUTSIDE)
+
+def endsOutsideVideo(frame_shape, center, angle, body_length, reach=0.55):
+    '''
+    which ends of the animal ('front', 'rear') may be outside the video: checks points
+    reach body lengths ahead of and behind the tracked centre, and to either side of them
+    '''
+    rows, cols = frame_shape[:2]
+    th = np.deg2rad(angle)
+    ahead = np.array([np.sin(th), -np.cos(th)])  # bearing 0 = up, in image coordinates
+    side = np.array([-ahead[1], ahead[0]])
+    ends = []
+    for name, sign in [('front', 1), ('rear', -1)]:
+        tip = np.array(center) + sign * reach * body_length * ahead
+        for p in [tip, tip + 0.2 * body_length * side, tip - 0.2 * body_length * side]:
+            if not (0 <= p[0] < cols and 0 <= p[1] < rows):
+                ends.append(name)
+                break
+    return ends
 
 #### frames from the movie, kept in memory ###################################
 
@@ -259,6 +293,7 @@ class FrameStepper:
         self.message = ''
         self.unsaved = False
         self.added = []                    # marks in the order they were added (for x)
+        self.outside = []                  # ends of the animal outside the video in this frame
         self.window = 'frameStepper: ' + os.path.basename(movie_file)
         # fill the screen: banner on top, picture, step diagram below
         space_width, space_height = windowSpace()  # the screen less the menu bar, Dock and title bar
@@ -401,8 +436,11 @@ class FrameStepper:
         frame = self.frames.get(self.position)
         width, height = int(round(self.width * self.ui)), int(round(self.picture_height * self.ui))
         if self.rotated:  # the zoom sets how many body lengths fit top to bottom
+            self.outside = endsOutsideVideo(frame.shape, self.centers[self.position],
+                                            self.angles[self.position], self.body_length)
             return rotatedView(frame, self.centers[self.position], self.angles[self.position],
                                ZOOMS[self.zoom_index], self.body_length, width, height)
+        self.outside = []
         scale = min(width / frame.shape[1], height / frame.shape[0])
         small = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         left = (width - small.shape[1]) // 2
@@ -437,7 +475,11 @@ class FrameStepper:
         for line in self.hint_lines:
             y += 34
             cv2.putText(banner, line, (14, y), FONT, 0.8, DARK, 2, cv2.LINE_AA)
-        for line in wrapText(self.message, width - 28, 0.8, 2)[:2]:
+        message = self.message
+        if self.outside:
+            message = ('the ' + ' and '.join(self.outside) + ' of the animal may be outside the video (grey) here'
+                       + ('      ' + message if message else ''))
+        for line in wrapText(message, width - 28, 0.8, 2)[:2]:
             y += 34
             cv2.putText(banner, line, (14, y), FONT, 0.8, BLUE, 2, cv2.LINE_AA)
         return banner
