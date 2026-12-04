@@ -43,7 +43,7 @@ import cv2
 import numpy as np
 import pandas as pd
 import gaitFunctions
-from windowTools import screenSize, uiScale, fitWidth, wrapText
+from windowTools import windowSpace, placeWindow, uiScale, fitWidth, wrapText
 
 # colors (blue, green, red)
 DARK = (40, 40, 40)
@@ -261,13 +261,13 @@ class FrameStepper:
         self.added = []                    # marks in the order they were added (for x)
         self.window = 'frameStepper: ' + os.path.basename(movie_file)
         # fill the screen: banner on top, picture, step diagram below
-        screen_width, screen_height = screenSize()
+        space_width, space_height = windowSpace()  # the screen less the menu bar, Dock and title bar
         self.ui = uiScale()  # pixels per point: the picture is drawn at full screen resolution
-        self.width = max(800, screen_width - 30)
+        self.width = max(800, space_width)
         self.hint_lines = wrapText(self.HINT, self.width - 28, 0.8, 2)
         self.banner_height = 56 + 34 * len(self.hint_lines) + 34 * 2 + 10
         diagram_height = self.ROW * len(self.order) + 50
-        self.picture_height = max(360, screen_height - 110 - self.banner_height - diagram_height)
+        self.picture_height = max(360, space_height - self.banner_height - diagram_height)
 
     # ---- marks
     def marks(self, leg=None):
@@ -562,7 +562,7 @@ class FrameStepper:
 
     def run(self):
         cv2.namedWindow(self.window)
-        cv2.moveWindow(self.window, 10, 10)
+        placeWindow(self.window)
         cv2.setMouseCallback(self.window, self.onMouse)
         marks = self.marks()
         self.goTo(self.frameOf(marks[-1][0]) if marks else 0)

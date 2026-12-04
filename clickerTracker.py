@@ -43,7 +43,7 @@ import pandas as pd
 import gaitFunctions
 import initializeClip
 import manualCritterMeasurement
-from windowTools import screenSize, uiScale
+from windowTools import windowSpace, placeWindow, uiScale
 
 ## PARAMETERS TO ADJUST
 DEFAULT_INTERVAL = 0.5   # seconds between clicked frames
@@ -196,11 +196,11 @@ class Clicker:
         self.position = next((i for i, f in enumerate(frames) if f not in clicks), len(frames))
         self.loadFrames()
 
-        screen_width, screen_height = screenSize()
+        space_width, space_height = windowSpace()  # the screen less the menu bar, Dock and title bar
         self.ui = uiScale()
         self.banner_height = int(96 * self.ui)
-        max_width = (screen_width - 30) * self.ui
-        max_height = (screen_height - 130) * self.ui - self.banner_height
+        max_width = space_width * self.ui
+        max_height = (space_height - 20) * self.ui - self.banner_height
         self.scale = min(max_width / self.frame_width, max_height / self.frame_height, 1.0 * self.ui)
         self.display_size = (int(self.frame_width * self.scale), int(self.frame_height * self.scale))
 
@@ -335,6 +335,7 @@ class Clicker:
         if self.position >= len(self.frames):
             return True
         cv2.namedWindow(self.window)
+        placeWindow(self.window)
         cv2.setMouseCallback(self.window, self.onMouse)
         self.redraw = True
         while True:

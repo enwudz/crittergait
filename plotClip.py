@@ -371,6 +371,21 @@ def saveAllPlots(clip, folder=PLOT_FOLDER):
 
 #### the window ##############################################################
 
+TOOLBAR = 50  # points: matplotlib's toolbar below the plot
+
+def windowFigsize(width, height):
+    '''
+    figure size (inches) for the window: width x height, made smaller if needed so the
+    window (with its title bar and toolbar) fits above the Dock and below the menu bar
+    '''
+    try:
+        from windowTools import windowSpace
+        space_width, space_height = windowSpace()
+    except Exception:
+        return width, height
+    dpi = plt.rcParams['figure.dpi']  # window points per inch of figure
+    return min(width, space_width / dpi), min(height, (space_height - TOOLBAR) / dpi)
+
 class PlotBrowser:
     '''
     One window: buttons for the plots on the left, the plot on the right,
@@ -395,7 +410,7 @@ class PlotBrowser:
         self.view = start_view
         self.state = {'interactive': True}
 
-        self.fig = plt.figure(figsize=(15, 8.5))
+        self.fig = plt.figure(figsize=windowFigsize(15, 8.5))
         try:
             self.fig.canvas.manager.set_window_title('plotClip')
         except AttributeError:

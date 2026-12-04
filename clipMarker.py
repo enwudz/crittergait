@@ -40,7 +40,7 @@ import glob
 import cv2
 import numpy as np
 import pandas as pd
-from windowTools import screenSize, uiScale, fitWidth, wrapText
+from windowTools import windowSpace, placeWindow, uiScale, fitWidth, wrapText
 
 CACHE_FOLDER = 'clip_marker_cache'
 CACHE_VERSION = 2            # change when the suggestions change, so old caches are not used
@@ -314,10 +314,10 @@ class ClipMarker:
         self.num_frames = int(self.vid.get(cv2.CAP_PROP_FRAME_COUNT))
         width, height = self.vid.get(cv2.CAP_PROP_FRAME_WIDTH), self.vid.get(cv2.CAP_PROP_FRAME_HEIGHT)
         # fill the screen: banner on top, video, timeline below
-        screen_width, screen_height = screenSize()
+        space_width, space_height = windowSpace()  # the screen less the menu bar, Dock and title bar
         self.ui = uiScale()  # pixels per point: the video is drawn at full screen resolution
-        self.width = max(800, screen_width - 30)
-        max_height = max(300, screen_height - 110 - self.BANNER_HEIGHT - self.TIMELINE_HEIGHT)
+        self.width = max(800, space_width)
+        max_height = max(300, space_height - self.BANNER_HEIGHT - self.TIMELINE_HEIGHT)
         scale = min(self.width / width, max_height / height)
         self.display_size = (int(width * scale), int(height * scale))
         self.position = 0          # current frame index
@@ -678,6 +678,7 @@ class ClipMarker:
     def run(self):
         ''' returns ('cut' or 'save', clips), or (None, None) if quit '''
         cv2.namedWindow(self.window)
+        placeWindow(self.window)
         cv2.setMouseCallback(self.window, self.onMouse)
         if self.clips:
             k = next((j for j, c in enumerate(self.clips) if not c[2]), 0)

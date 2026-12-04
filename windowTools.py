@@ -2,7 +2,10 @@
 # -*- coding: utf-8 -*-
 """
 Small helpers for the OpenCV windows (frameStepper, clipMarker):
-    screenSize()   size of the screen (in points), so a window can fill it
+    screenSize()   size of the screen (in points)
+    windowSpace()  room for a window's content (in points): the screen less the menu
+                   bar, the Dock and the title bar, so a window can fill it
+    placeWindow()  put a window at the top left of that space
     uiScale()      pixels per point (2 on a Mac Retina screen): OpenCV shows one image
                    pixel per screen pixel, so images are drawn this much bigger
     fitWidth()     resize a strip drawn in points to the screen's pixels
@@ -88,6 +91,62 @@ def screenSize(default=(1440, 900)):
     except Exception:
         _screen = default
     return _screen
+
+_visible = None
+TITLE_BAR = 30  # points: height of a window's title bar, plus a little room
+
+def macVisibleFrame():
+    '''
+    The part of the main screen not covered by the menu bar or the Dock, on a Mac:
+    (left, bottom, width, height) in points, measured from the bottom-left corner of
+    the screen (so bottom = height of a Dock at the bottom), or None.
+    '''
+    if sys.platform != 'darwin':
+        return None
+    code = ('ObjC.import("AppKit"); var v = $.NSScreen.mainScreen.visibleFrame; '
+            '[v.origin.x, v.origin.y, v.size.width, v.size.height].join(" ")')
+    try:
+        out = subprocess.run(['osascript', '-l', 'JavaScript', '-e', code], capture_output=True,
+                             text=True, timeout=10).stdout.split()
+        values = [int(round(float(v))) for v in out]
+        return tuple(values) if len(values) == 4 and values[2] > 0 and values[3] > 0 else None
+    except Exception:
+        return None
+
+def visibleArea():
+    '''
+    (left, bottom, width, height) in points of the screen space a window can use
+    (on a Mac: without the menu bar and the Dock). Elsewhere, or if that can't be
+    found: the whole screen less 110 points of height, as before.
+    '''
+    global _visible
+    if _visible is None:
+        mac = None if 'SCREEN_SIZE' in os.environ else macVisibleFrame()
+        if mac:
+            _visible = mac
+        else:
+            width, height = screenSize()
+            _visible = (0, 0, width, height - 110 + TITLE_BAR)
+    return _visible
+
+def windowSpace():
+    ''' (width, height) in points available for the CONTENT of a window (the image shown) '''
+    left, bottom, width, height = visibleArea()
+    return width - 30, height - TITLE_BAR
+
+def placeWindow(name):
+    '''
+    Put an OpenCV window at the top left of the usable screen space.
+    On a Mac, OpenCV measures the window position from the top of the space above
+    the Dock, not from the top of the screen, so the window lands lower by the height
+    of the Dock: move it up by that much. Set WINDOW_Y (points) to place it yourself.
+    '''
+    left, bottom, width, height = visibleArea()
+    try:
+        y = int(os.environ['WINDOW_Y'])
+    except (KeyError, ValueError):
+        y = -bottom if sys.platform == 'darwin' else 0
+    cv2.moveWindow(name, left + 5, y)
 
 def wrapText(text, width, scale, thickness=1, font=cv2.FONT_HERSHEY_SIMPLEX):
     '''

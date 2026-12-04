@@ -5,3 +5,7 @@ __pycache__/cruiseSummaries.cpython-313.pyc
 __pycache__/gaitFunctions.cpython-313.pyc
 __pycache__/initializeClip.cpython-313.pyc
 __pycache__/plotStyles.cpython-313.pyc
+__pycache__/frameStepper.cpython-313.pyc
+__pycache__/plotClip.cpython-313.pyc
+__pycache__/trackBatch.cpython-313.pyc
+__pycache__/windowTools.cpython-313.pyc
