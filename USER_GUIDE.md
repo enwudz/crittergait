@@ -217,6 +217,11 @@ The plan is shown for each animal (✓ done, … started, ▸ to do, ✗ skipped
 5. **Step diagram** under the picture: one row per leg, ordered outside to inside to outside (L4 L3 L2 L1 R1 R2 R3 R4); the number beside each leg is the key that chooses it, so keys 1–8 match the legs from left to right. Dark = swing (up), white = stance (down), grey = not tracked yet. The leg you are tracking is outlined in blue, with its marks (green = down, orange = up). A dashed blue line shows where its next event is expected. Click the diagram to go to that time.
 6. **Jumping ahead (j).** After you mark a down, the next up should come about one stance duration later. After an up, the next down should come about one swing duration later. **j** jumps to just before that time (about 20% early), so you only need a few **n** presses to find the exact frame. The expected durations are the median of the ones already marked for this leg. Until the leg has its own, they come from the legs already tracked.
 7. **Saving.** Data are saved when you switch legs, when you press **s**, and when you quit. Earlier data for the bout are loaded, so you can stop and come back, or fix single marks.
+8. **Quality control (c).** As you mark, frameStepper checks the bout and puts a **magenta triangle** on the step diagram wherever something deserves a second look; the banner shows how many there are. **c** goes to the next one (switching legs if needed) and says what's odd. The checks:
+   - **all legs:** downs and ups that don't alternate (for example after deleting a mark), and marks outside the bout (for example from before the cruise bouts were redefined; these can't be seen in the window)
+   - **coordinated legs only** (all legs except the rear legs of tardigrades, which often just touch down briefly): a stance or swing of 2 frames or less, or under 35% of the usual one; a step cycle (down to down) under 60% of that leg's usual cycle (an extra or misplaced mark?) or over 160% (a missed step?); and no marks for more than 1.2 usual cycles at the start or end of the bout
+
+   "Usual" is the median over the coordinated legs marked so far (for cycles, the leg's own median once it has 3 cycles). These are hints, not errors: a real stumble gets flagged too, so when the marks are right, press **k**: the flag becomes an open triangle, **c** skips it, and it stays checked next time (saved in a `step_checks` sheet in the Excel file, which retrack keeps). **k** again un-marks it. If the marks there change, the check runs again. The thresholds are the `QC_` settings near the top of frameStepper.py. When you quit, the remaining flags are listed in the terminal.
 
 **Keys:**
 
@@ -230,6 +235,8 @@ The plan is shown for each animal (✓ done, … started, ▸ to do, ✗ skipped
 | d | foot **down** at this frame (start of stance) |
 | u | foot **up** at this frame (start of swing) |
 | x | delete the mark at this frame (or the last one added) |
+| c | go to the next thing to check (magenta triangles) |
+| k | the flagged marks here are right: stop flagging them (k again undoes) |
 | j | jump to just before the next expected down or up |
 | 1–8, Tab | choose a leg (Tab = next leg not done yet) |
 | v / z | rotated or whole-frame view / zoom |

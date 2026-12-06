@@ -29,10 +29,25 @@ keys in the window:
     d / u                foot down / foot up at this frame
     x                    delete the mark at this frame (or the last one added)
     j                    jump to just before the next expected event
+    c                    go to the next thing to check (see below)
+    k                    the flagged marks here are right: stop flagging them (k again undoes)
     1-8 / Tab            choose a leg: L4 L3 L2 L1 R1 R2 R3 R4 (Tab = next leg not done)
     v                    rotated view / whole frame      z   zoom
     click on the step diagram to go to that time
     s  save now        h  help        q / Esc   save and quit
+
+Quality control: things worth a second look are marked with magenta triangles on the
+step diagram, and c goes to each one in turn (switching legs as needed):
+  - downs and ups that don't alternate, and marks outside the bout (all legs)
+  - for the coordinated legs (all but the rear legs of tardigrades, which often
+    just touch down briefly): a stance or swing of 2 frames or less, or much
+    shorter than usual; a step cycle (down to down) much shorter than usual for
+    that leg (extra or misplaced mark?) or much longer (missed step?); and no
+    marks for more than about a step cycle at the start or end of the bout
+These are hints, not errors: a real stumble will be flagged too. When the marks
+are right, k marks the flag as checked: it becomes an open triangle, c skips it,
+and it stays checked next time (saved in the sheet step_checks). If the marks
+there change, the check runs again. The thresholds are the QC_ settings below.
 
 Saved in the clip's excel file, sheet steptracking_<bout start>-<bout end>:
 one row per leg and state (e.g. L1_down, L1_up), times in seconds.
@@ -54,6 +69,7 @@ GREEN = (40, 150, 40)
 ORANGE = (0, 140, 255)
 SWING = (70, 70, 70)
 OUTSIDE = (150, 150, 150)  # parts of the rotated view that are outside the video
+CHECK = (200, 0, 200)      # things to check (quality control): magenta
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 ARROWS = {  # arrow key codes differ between Mac, Linux and Windows
@@ -67,6 +83,9 @@ HELP = ['MARKING STEPS (one leg at a time)',
         '  x   delete the mark at this frame (or the last one added)',
         '  j   jump to just before the next expected down / up',
         '  1-8 or Tab   choose a leg (Tab = next leg not done yet)',
+        'CHECKING',
+        '  c   go to the next thing to check (magenta triangles on the step diagram)',
+        '  k   it is right: stop flagging it (open triangle; k again un-marks it)',
         'MOVING AROUND',
         '  n  .  right   next frame (hold to scroll)     p  ,  left   previous frame',
         '  f  up   forward 5 frames     down   back 5 frames     b / e   beginning / end',
@@ -118,6 +137,32 @@ def saveFootData(excel_file, sheet, feet, legs):
     df = pd.DataFrame({'leg_state': keys, 'times': values})
     with pd.ExcelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name=sheet)
+
+CHECKS_SHEET = 'step_checks'  # flags marked as checked (k), so they don't come back
+
+def checkLabel(message):
+    ''' the kind of check a flag message is about, e.g. 'very short stance' '''
+    return message.split('(')[0].split(':')[0].strip()
+
+def loadAccepted(excel_file, sheet):
+    ''' [(leg, time, check label)] marked as checked for this bout '''
+    df = loadSheet(excel_file, CHECKS_SHEET)
+    if df is None or not {'bout', 'leg', 'time', 'check'} <= set(df.columns):
+        return []
+    df = df[df['bout'] == sheet]
+    return [(str(leg), float(t), str(check)) for leg, t, check in zip(df['leg'], df['time'], df['check'])]
+
+def saveAccepted(excel_file, sheet, accepted):
+    ''' replace this bout's rows in the step_checks sheet (rows for other bouts are kept) '''
+    df = loadSheet(excel_file, CHECKS_SHEET)
+    if df is None or 'bout' not in df.columns:
+        df = pd.DataFrame(columns=['bout', 'leg', 'time', 'check'])
+    df = df[df['bout'] != sheet]
+    rows = pd.DataFrame([{'bout': sheet, 'leg': leg, 'time': t, 'check': check} for leg, t, check in accepted],
+                        columns=['bout', 'leg', 'time', 'check'])
+    df = rows if len(df) == 0 else (pd.concat([df, rows], ignore_index=True) if len(rows) else df)
+    with pd.ExcelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+        df.to_excel(writer, index=False, sheet_name=CHECKS_SHEET)
 
 def chooseBout(path_stats, frame_times):
     ''' the cruise bout to track (asks if more than one), or the whole clip '''
@@ -230,6 +275,106 @@ def endsOutsideVideo(frame_shape, center, angle, body_length, reach=0.55):
                 break
     return ends
 
+#### quality control #######################################################
+
+# quality-control thresholds (see stepChecks)
+QC_SHORT_FRAMES = 2       # a stance or swing this many frames or fewer is suspicious
+QC_SHORT_PHASE = 0.35     # ... or shorter than this fraction of the usual stance / swing
+QC_SHORT_CYCLE = 0.6      # step cycle (down to down) shorter than this fraction of the usual one
+QC_LONG_CYCLE = 1.6       # ... or longer than this
+QC_EDGE_CYCLES = 1.2      # no marks for this many usual cycles at the start or end of the bout
+
+def phases(marks):
+    ''' [(start time, 'stance' or 'swing', duration)] between consecutive down/up marks '''
+    out = []
+    for (t1, k1), (t2, k2) in zip(marks[:-1], marks[1:]):
+        if k1 != k2:
+            out.append((t1, 'stance' if k1 == 'd' else 'swing', t2 - t1))
+    return out
+
+def stepChecks(feet, legs, coordinated_legs, start, end, frame_time):
+    '''
+    Things worth a second look in the step tracking of a bout.
+    feet : {leg: [(time, 'd' or 'u'), ...]} sorted by time
+    coordinated_legs : legs that get all the checks; the others (e.g. tardigrade
+        rear legs, which often just touch down briefly) only get the alternation check
+    start, end : bout start and end (s);  frame_time : seconds per frame
+    Returns [(leg, time, message)], sorted by leg (in the order of legs) and time.
+    '''
+    flags = []
+    marked = {leg: feet.get(leg, []) for leg in legs if feet.get(leg)}
+
+    # usual stance, swing and cycle durations, pooled over the coordinated legs
+    pooled = {'stance': [], 'swing': [], 'cycle': []}
+    per_leg_cycles = {}
+    for leg in coordinated_legs:
+        marks = marked.get(leg, [])
+        for _, kind, duration in phases(marks):
+            pooled[kind].append(duration)
+        downs = [t for t, k in marks if k == 'd']
+        per_leg_cycles[leg] = np.diff(downs)
+        pooled['cycle'].extend(per_leg_cycles[leg])
+    usual = {key: np.median(v) if len(v) >= 3 else None for key, v in pooled.items()}
+
+    # marks outside the bout (e.g. tracked before the cruise bout was redefined) can't be seen
+    # here: one flag for the whole bout, on the first leg that has them
+    outside = {leg: [t for t, _ in marks if t < start - frame_time / 2 or t > end + frame_time / 2]
+               for leg, marks in marked.items()}
+    outside = {leg: ts for leg, ts in outside.items() if ts}
+    if outside:
+        first_leg = [leg for leg in legs if leg in outside][0]
+        t = float(min(max(outside[first_leg][0], start), end))
+        flags.append((first_leg, t, 'marks outside this bout ({:.3f}-{:.3f} s), which this window cannot show: {}'.format(
+            start, end, ', '.join('{} {}'.format(leg, ' '.join('{:.3f}'.format(x) for x in outside[leg]))
+                                  for leg in legs if leg in outside))))
+
+    for leg, marks in marked.items():
+        # downs and ups should alternate (all legs)
+        for (t1, k1), (t2, k2) in zip(marks[:-1], marks[1:]):
+            if k1 == k2:
+                word = 'downs' if k1 == 'd' else 'ups'
+                flags.append((leg, t2, 'two {} in a row ({:.3f} and {:.3f} s): delete one, or add the missing {}'.format(
+                    word, t1, t2, 'up' if k1 == 'd' else 'down')))
+        if leg not in coordinated_legs:
+            continue
+
+        # very short stance or swing
+        for t, kind, duration in phases(marks):
+            short = duration <= QC_SHORT_FRAMES * frame_time + 1e-6
+            if usual[kind] is not None and duration < QC_SHORT_PHASE * usual[kind]:
+                short = True
+            if short:
+                flags.append((leg, t, 'very short {} ({:.3f} s{}): extra or misplaced mark?'.format(
+                    kind, duration, '; usual {:.2f} s'.format(usual[kind]) if usual[kind] else '')))
+
+        # step cycles (down to down) much shorter or longer than usual for this leg
+        downs = [t for t, k in marks if k == 'd']
+        cycles = per_leg_cycles[leg]
+        typical = np.median(cycles) if len(cycles) >= 3 else usual['cycle']
+        if typical:
+            for t, cycle in zip(downs[:-1], cycles):
+                if cycle < QC_SHORT_CYCLE * typical:
+                    flags.append((leg, t, 'short step cycle ({:.2f} s; usual {:.2f} s): extra or misplaced mark?'.format(cycle, typical)))
+                elif cycle > QC_LONG_CYCLE * typical:
+                    flags.append((leg, t, 'long step cycle ({:.2f} s; usual {:.2f} s): missed a step?'.format(cycle, typical)))
+
+        # stretches with no marks at the start or end of the bout
+        if usual['cycle']:
+            edge = QC_EDGE_CYCLES * usual['cycle']
+            if marks[0][0] - start > edge:
+                flags.append((leg, start, 'no marks for the first {:.2f} s of the bout: missed steps at the start?'.format(marks[0][0] - start)))
+            if end - marks[-1][0] > edge:
+                flags.append((leg, marks[-1][0], 'no marks for the last {:.2f} s of the bout: missed steps at the end?'.format(end - marks[-1][0])))
+
+    merged = {}  # one flag per leg and time (e.g. a short stance that also makes a short cycle)
+    for leg, t, message in flags:
+        key = (leg, round(t, 4))
+        if message not in merged.get(key, []):
+            merged.setdefault(key, []).append(message)
+    order = {leg: i for i, leg in enumerate(legs)}
+    return sorted([(leg, t, '; '.join(messages)) for (leg, t), messages in merged.items()],
+                  key=lambda f: (order.get(f[0], 99), f[1]))
+
 #### frames from the movie, kept in memory ###################################
 
 class Frames:
@@ -264,11 +409,12 @@ class Frames:
 
 class FrameStepper:
 
-    HINT = 'd = down   u = up   x = delete   j = jump to next   n / p = frame   Tab = next leg   h = all keys   q = save and quit'
+    HINT = 'd = down   u = up   x = delete   j = jump to next   c = next thing to check   n / p = frame   Tab = next leg   h = all keys   q = save and quit'
     ROW = 26          # height of each leg's row in the step diagram
     LEFT = 70         # room for the leg names
 
-    def __init__(self, movie_file, excel_file, sheet, legs, times, frames, centers, angles, body_length):
+    def __init__(self, movie_file, excel_file, sheet, legs, times, frames, centers, angles, body_length,
+                 coordinated_legs=None):
         self.excel_file = excel_file
         self.sheet = sheet
         self.legs = legs
@@ -283,6 +429,13 @@ class FrameStepper:
         self.body_length = body_length     # pixels
         self.fps = 1 / np.median(np.diff(times)) if len(times) > 1 else 30
         self.feet = loadFootData(excel_file, sheet)
+        # legs that get all the quality-control checks (the others only the down / up alternation)
+        self.coordinated = [leg for leg in (coordinated_legs if coordinated_legs is not None else legs) if leg in legs]
+        self.flags = []                    # things to check: [(leg, time, message)]
+        self.last_flag = None              # (leg, time) of the flag c went to last
+        self.accepted = loadAccepted(excel_file, sheet)  # flags marked as checked: [(leg, time, label)]
+        self.checked = []                  # flags (as in self.flags) that have been marked as checked
+        self.updateFlags()
         self.leg = self.nextLegToDo() or self.order[0]
         self.position = 0
         self.playing = False
@@ -341,6 +494,7 @@ class FrameStepper:
         marks.sort()
         self.added.append((self.leg, t, kind))
         self.unsaved = True
+        self.updateFlags()
         self.message = '{} {} at {:.3f} s'.format(self.leg, word, t)
         nxt = self.predictNext()
         if nxt is not None:
@@ -360,6 +514,7 @@ class FrameStepper:
             target = mine[-1]
         marks.remove(target)
         self.unsaved = True
+        self.updateFlags()
         self.message = 'deleted {} {} at {:.3f} s'.format(self.leg, 'down' if target[1] == 'd' else 'up', target[0])
         self.goTo(self.frameOf(target[0]))
 
@@ -422,14 +577,72 @@ class FrameStepper:
         self.message = 'now tracking ' + leg + ('  (' + str(len(marks)) + ' marks so far)' if marks else '')
         self.goTo(self.frameOf(marks[-1][0]) if marks else 0)
 
+    # ---- quality control
+    def updateFlags(self):
+        ''' run the checks; flags marked as checked (same leg, frame and kind of check) go to self.checked '''
+        frame_time = 1 / self.fps
+        flags = stepChecks(self.feet, self.order, self.coordinated, self.times[0], self.times[-1], frame_time)
+        isChecked = lambda f: any(leg == f[0] and abs(t - f[1]) < frame_time / 2 and label == checkLabel(f[2])
+                                  for leg, t, label in self.accepted)
+        self.flags = [f for f in flags if not isChecked(f)]
+        self.checked = [f for f in flags if isChecked(f)]
+
+    def toggleChecked(self):
+        ''' k: mark the flag at this frame (this leg) as checked, or un-mark it '''
+        here = lambda f: f[0] == self.leg and self.frameOf(f[1]) == self.position
+        active, done = [f for f in self.flags if here(f)], [f for f in self.checked if here(f)]
+        if active:
+            for leg, t, text in active:
+                self.accepted.append((leg, stepTime(t), checkLabel(text)))
+            self.message = 'marked as checked: {} {:.3f} s ({} left to check: c)'.format(
+                self.leg, active[0][1], len(self.flags) - len(active))
+        elif done:
+            frame_time = 1 / self.fps
+            self.accepted = [a for a in self.accepted if not any(
+                a[0] == leg and abs(a[1] - t) < frame_time / 2 and a[2] == checkLabel(text) for leg, t, text in done)]
+            self.message = 'un-marked: {} {:.3f} s is back on the list to check'.format(self.leg, done[0][1])
+        else:
+            self.message = 'nothing to check on this frame for ' + self.leg + ' (c goes to the next one)'
+            return
+        self.updateFlags()
+        saveAccepted(self.excel_file, self.sheet, self.accepted)
+
+    def flagFrame(self, flag):
+        return self.frameOf(flag[1])
+
+    def nextFlag(self):
+        ''' go to the next thing to check (this leg first, then the legs after it), switching legs if needed '''
+        if not self.flags:
+            self.message = 'nothing to check' + ('' if all(self.feet.get(leg) for leg in self.order)
+                                                  else ' so far (the checks cover the legs marked so far)')
+            return
+        keyed = [((self.order.index(leg), self.frameOf(t), i), (leg, t, text))
+                 for i, (leg, t, text) in enumerate(self.flags)]
+        # where we are; if we're on the flag visited last, count from that flag (several can share a frame)
+        here = (self.order.index(self.leg), self.position, -1)
+        for k, f in keyed:
+            if f[:2] == self.last_flag and k[:2] == here[:2]:
+                here = k
+        later = [f for k, f in keyed if k > here]
+        leg, t, text = later[0] if later else keyed[0][1]
+        self.last_flag = (leg, t)
+        number = [f for _, f in keyed].index((leg, t, text)) + 1
+        if leg != self.leg:
+            self.save()
+            self.leg = leg
+        self.playing = False
+        self.goTo(self.frameOf(t))
+        self.message = 'check {} of {}: {} {:.3f} s: {}   (k = it is right, stop flagging it)'.format(
+            number, len(self.flags), leg, t, text)
+
     def save(self):
         if not self.unsaved:
             return
         saveFootData(self.excel_file, self.sheet, self.feet, self.legs)
         self.unsaved = False
-        problems = [leg for leg in self.order if gaitFunctions.qcDownsUps(
-            [t for t, k in self.feet.get(leg, []) if k == 'd'], [t for t, k in self.feet.get(leg, []) if k == 'u'])]
-        self.message = 'saved' + ('  (check ' + ', '.join(problems) + ': downs and ups should alternate)' if problems else '')
+        n = len(self.flags)
+        self.message = 'saved' + ('  ({} thing{} to check: c jumps to {})'.format(
+            n, 's' if n > 1 else '', 'them' if n > 1 else 'it') if n else '')
 
     # ---- drawing
     def view(self):
@@ -469,6 +682,7 @@ class FrameStepper:
         cv2.putText(banner, self.leg + ': ' + state, (14, 44), FONT, 1.3, color, 3, cv2.LINE_AA)
         info = 'frame {} of {}   {:.3f} s'.format(self.position + 1, len(self.frames), self.times[self.position])
         info += ('   playing ' + str(SPEEDS[self.speed_index]) + 'x') if self.playing else ''
+        info = ('{} to check (c)   '.format(len(self.flags)) if self.flags else '') + info
         size = cv2.getTextSize(info, FONT, 0.85, 2)[0][0]
         cv2.putText(banner, info, (width - size - 14, 42), FONT, 0.85, DARK, 2, cv2.LINE_AA)
         y = 58
@@ -534,11 +748,22 @@ class FrameStepper:
                     x = self.frameToX(nxt[0], width)
                     for yy in range(y - 2, y + self.ROW - 2, 6):
                         cv2.line(bar, (x, yy), (x, yy + 3), BLUE, 3)
+        for leg, t, _ in self.flags:  # things to check: a magenta triangle at the top of the leg's row
+            if leg in self.order:
+                y = 6 + self.order.index(leg) * self.ROW
+                x = self.frameToX(self.frameOf(t), width)
+                cv2.fillPoly(bar, [np.array([(x - 9, y - 4), (x + 9, y - 4), (x, y + 11)], np.int32)], CHECK)
+                cv2.polylines(bar, [np.array([(x - 9, y - 4), (x + 9, y - 4), (x, y + 11)], np.int32)], True, DARK, 1)
+        for leg, t, _ in self.checked:  # checked (k): just the outline
+            if leg in self.order:
+                y = 6 + self.order.index(leg) * self.ROW
+                x = self.frameToX(self.frameOf(t), width)
+                cv2.polylines(bar, [np.array([(x - 9, y - 4), (x + 9, y - 4), (x, y + 11)], np.int32)], True, CHECK, 2)
         x = self.frameToX(self.position, width)
         cv2.line(bar, (x, 2), (x, height - 40), RED, 3)
         y, x = height - 12, 10
         for color, text in [(SWING, 'swing'), ((255, 255, 255), 'stance'), (GREEN, 'down'),
-                            (ORANGE, 'up'), (BLUE, 'next expected'), (RED, 'now'),
+                            (ORANGE, 'up'), (BLUE, 'next expected'), (RED, 'now'), (CHECK, 'check (c)'),
                             ((215, 215, 215), 'not tracked')]:
             cv2.rectangle(bar, (x, y - 17), (x + 22, y + 1), color, -1)
             cv2.rectangle(bar, (x, y - 17), (x + 22, y + 1), (150, 150, 150), 1)
@@ -585,6 +810,10 @@ class FrameStepper:
         elif char == 'j':
             self.playing = False
             self.jump()
+        elif char == 'c':
+            self.nextFlag()
+        elif char == 'k':
+            self.toggleChecked()
         elif char.isdigit() and 1 <= int(char) <= len(self.order):
             self.chooseLeg(self.order[int(char) - 1])
         elif key == 9:  # Tab
@@ -669,17 +898,21 @@ def main(movie_file, resize=100, bout=None):
         if centers is not None:
             centers, angles = centers[:len(frames)], angles[:len(frames)]
 
-    stepper = FrameStepper(movie_file, excel_file, sheet, legs, times, frames, centers, angles, body_length)
+    species = (gaitFunctions.loadIdentityInfo(movie_file, excel_file) or {}).get('species', 'tardigrade')
+    coordinated_legs, _ = gaitFunctions.getLegLists(species)
+    coordinated_legs = [leg for leg in coordinated_legs if leg in legs] or legs
+    stepper = FrameStepper(movie_file, excel_file, sheet, legs, times, frames, centers, angles, body_length,
+                           coordinated_legs)
     feet = stepper.run()
 
     done = [leg for leg in stepper.order if feet.get(leg)]
     todo = [leg for leg in stepper.order if leg not in done]
     print('\nLegs tracked: ' + (', '.join(done) if done else 'none'))
     print(('Still to do:  ' + ', '.join(todo)) if todo else 'All legs tracked: run analyzeSteps.py next')
-    for leg in done:
-        problem = gaitFunctions.qcDownsUps([t for t, k in feet[leg] if k == 'd'], [t for t, k in feet[leg] if k == 'u'])
-        if problem:
-            print(leg + ': ' + problem)
+    if stepper.flags:
+        print('To check (c in frameStepper goes to each one):')
+        for leg, t, text in stepper.flags:
+            print('  {:3s} {:7.3f} s  {}'.format(leg, t, text))
     print('Saved in ' + excel_file + ', sheet ' + sheet)
 
 if __name__ == "__main__":
