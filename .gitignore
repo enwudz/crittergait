@@ -12,3 +12,5 @@ __pycache__/windowTools.cpython-313.pyc
 __pycache__/analyzeSteps.cpython-313.pyc
 __pycache__/coordination.cpython-313.pyc
 /__pycache__
+Claude outputs/coordination_measures_milnesium_vs_exemplaris.csv
+Claude outputs/heatmap_comparison_milnesium_vs_exemplaris.csv

@@ -34,7 +34,8 @@ from several clips. For each animal:
 So each animal gets MAX_SECONDS if its clips have that much cruising; animals
 with less than MIN_SECONDS are flagged.
 Bouts marked 'skipped' in step_tracking_plan.csv (e.g. the legs could not be seen)
-are left out when the plan is made again.
+are left out when the plan is made again, also when they already have step marks
+(their steptracking sheet stays in the Excel file).
 
 trackBatch runs this as step 8, and step 9 (frameStepper) works through the plan.
 """
@@ -206,6 +207,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
         movie_files = findClips()
     if skipped is None:
         skipped = skippedBouts()
+    skipped_sheets = skippedSheets()  # skipped bouts that already have step marks
     saved_times = {(row['clip'], row['sheet']): (row['start'], row['end']) for row in loadPlan()}
     clips_by_animal = {}
     for f in movie_files:
@@ -231,9 +233,14 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                 saved = saved_times.get((os.path.basename(info['clip']), sheet))
                 if saved:  # exact times of a part of a bout, from the saved plan
                     start, end = saved
+                tracked_ranges.append((low, high + 1))
+                if (os.path.basename(info['clip']), sheet) in skipped_sheets or \
+                        (os.path.basename(info['clip']), round(start, 3)) in skipped:
+                    # skipped after tracking: the sheet stays in the Excel file, but the bout is left out
+                    passed_over.append(entry(info, start, end, bout, 'skipped', sheet))
+                    continue
                 status = 'done' if legs_marked >= info['num_legs'] else 'started'
                 tracked.append(entry(info, start, end, bout, status, sheet))
-                tracked_ranges.append((low, high + 1))
             # the other bouts
             for s, e in info['bouts']:
                 if any(s < high and e > low for low, high in tracked_ranges):
@@ -304,6 +311,11 @@ def loadPlan(file_name=PLAN_FILE):
 
 def skippedBouts(file_name=PLAN_FILE):
     return {(row['clip'], round(row['start'], 3)) for row in loadPlan(file_name) if row['status'] == 'skipped'}
+
+def skippedSheets(file_name=PLAN_FILE):
+    ''' (clip, sheet) of skipped bouts that have a steptracking sheet '''
+    return {(row['clip'], row['sheet']) for row in loadPlan(file_name)
+            if row['status'] == 'skipped' and row.get('sheet')}
 
 def currentPlan(file_name=PLAN_FILE):
     '''
