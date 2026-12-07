@@ -50,6 +50,7 @@ def setupParameters():
     params['contra duty threshold'] = params['icp threshold']  # threshold distance to top intersection of contra vs. dutyfactor
     params['duty factor weight'] = 1.0 # weight of duty factor (vs. the phase offsets) in 3D distances: 1 = same weight
     params['cruising only'] = True # only use steps taken while cruising (cruising_during_step, from analyzeSteps)
+    params['center contra'] = False # heat map x axis centred on 1/2 (mirrored), instead of 0 to 1/2
     return params
 
 def cruising(steps):
@@ -196,8 +197,11 @@ def analyzeCoordinates(num_legs, contras, ipsis, duty_factors, blspeeds, print_r
     icp_threshold = params['icp threshold']
     x_data = np.array([coord[0] for coord in offset_coordinates])
     y_data = np.array([coord[1] for coord in offset_coordinates])
-    peak_x, peak_y = highestDensityPoint(x_data, y_data)
-    best_icp, top_icp_percentage = findBestPoint([(peak_x, peak_y)], offset_coordinates, icp_threshold)
+    x_data = foldContra(x_data)   # (already folded by getOffsetProportions; makes sure for stored data)
+    offset_coordinates = list(zip(x_data, y_data))
+    coordinates3d = [(c, i, d) for (c, i), d in zip(offset_coordinates, duty_factors)]
+    peak_x, peak_y = highestDensityPoint(x_data, y_data, fold_x=True, wrap_y=True)
+    best_icp, top_icp_percentage = findBestPoint([(peak_x, peak_y)], offset_coordinates, icp_threshold, wrap_y=True)
     ##########################################################
 
     # what is the closest grid coordinate (ICP) to the highest density point?
@@ -209,13 +213,13 @@ def analyzeCoordinates(num_legs, contras, ipsis, duty_factors, blspeeds, print_r
     weight = np.array([1, 1, params['duty factor weight']])
     weighted3d = np.asarray(coordinates3d, float) * weight
     best_3d = (peak_x, peak_y, mean_df)
-    jnk, top_3d_percentage = findBestPoint([tuple(np.array(best_3d) * weight)], weighted3d, icp_threshold)
+    jnk, top_3d_percentage = findBestPoint([tuple(np.array(best_3d) * weight)], weighted3d, icp_threshold, wrap_y=True)
 
-    # 2D coordination index: from the phase offsets only (no duty factor)
-    distances_to_best_2d = np.linalg.norm(np.asarray(offset_coordinates, float) - np.array([peak_x, peak_y]), axis=1)
+    # 2D coordination index: from the phase offsets only (no duty factor); ipsilateral distance wraps (0 = 1)
+    distances_to_best_2d = offsetDistances(offset_coordinates, (peak_x, peak_y), wrap_y=True)
 
     # find mean distance to best_3d point = defines coordination index
-    distances_to_best_3d = np.linalg.norm(weighted3d - np.array(best_3d) * weight, axis=1)
+    distances_to_best_3d = offsetDistances(weighted3d, np.array(best_3d) * weight, wrap_y=True)
 
     # print stuff out
     if print_report:
@@ -379,7 +383,7 @@ def analyzeSpecialLegCoordination(species, special_phase_offsets, special_duty_f
 
     ### Analyze phase offsets and duty factors to get common points ### 
     # identify highest density point
-    peak_x, peak_y = highestDensityPoint(special_phase_offsets, special_duty_factors)
+    peak_x, peak_y = highestDensityPoint(foldContra(special_phase_offsets), special_duty_factors, fold_x=True)
 
     if peak_y > 0:
         # Report percentage of contra vs. dutyfactor points that are within a threshold distance of the highest density point
@@ -482,9 +486,10 @@ def getOffsetProportions(step_df, coordinated_legs):
     if params['contra one side']:
         # print(' *** converting contralateral offsets so all are between 0 and 0.5 *** ')
         # for some wiggle room on the plots 
-        # ... if contra_offset > 0.5 + 1/coordinated_legs/2, then contra_offset = 1 - contra_offset
-        contra_comp = 0.5 + (1 / len(coordinated_legs) * 0.5)
-        contra_swing_offset_proportions = [ 1-x if x > contra_comp else x for x in contra_swing_offset_proportions ]
+        # fold exactly at 1/2: an offset of x from the left leg is an offset of 1-x from the right leg,
+        # so every contralateral offset is stored in [0, 1/2]. (Folding only above 1/2 + 1/(2*legs)
+        # left some steps on the far side of 1/2 and biased the density peak and distances near 1/2.)
+        contra_swing_offset_proportions = list(foldContra(contra_swing_offset_proportions))
 
     # print('Made it to bottom of getOffsetProportions') # TESTING
     return contra_swing_offset_proportions, ipsi_swing_offset_proportions, duty_factors, bodylength_speeds
@@ -570,11 +575,48 @@ def formatPointAsString(point):
     formatted_point = '(' + ', '.join(formatted_coordinates) + ')'
     return formatted_point
 
-def highestDensityPoint(x_data, y_data):
+def foldContra(x):
+    ''' fold contralateral offsets into [0, 1/2] (x and 1-x are the same left-right relationship) '''
+    x = np.mod(np.asarray(x, dtype=float), 1)
+    return np.where(x > 0.5, 1 - x, x)
+
+def offsetDistances(points, target, wrap_y=True):
+    '''
+    distances from each point to target, for (folded contralateral offset, ipsilateral offset, ...) points.
+    Contralateral offsets must already be folded into [0, 1/2]; plain differences are then correct
+    (the distance to a mirrored copy is never shorter).
+    Ipsilateral offsets are phases, so 0 and 1 are the same: their difference wraps (wrap_y=True).
+    Any further columns (e.g. duty factor) are ordinary numbers.
+    '''
+    d = np.abs(np.asarray(points, dtype=float) - np.asarray(target, dtype=float))
+    if d.ndim == 1:
+        d = d[np.newaxis, :]
+    if wrap_y:
+        d[:, 1] = np.mod(d[:, 1], 1)
+        d[:, 1] = np.minimum(d[:, 1], 1 - d[:, 1])
+    return np.sqrt(np.sum(d ** 2, axis=1))
+
+def offsetDensity(x_data, y_data, X, Y, fold_x=False, wrap_y=False):
+    '''
+    Gaussian KDE of (x, y) evaluated at grid points X, Y, without edge bias:
+      fold_x: x is a folded contralateral offset in [0, 1/2]; data are reflected at 0 and at 1/2
+      wrap_y: y is a phase in [0, 1]; data wrap around (0 = 1)
+    The bandwidth comes from the observed data only, so it matches an ordinary gaussian_kde.
+    '''
+    kernel = stats.gaussian_kde(np.vstack([x_data, y_data]))
+    x_images = [X, -X, 1 - X] if fold_x else [X]
+    y_images = [Y, Y - 1, Y + 1] if wrap_y else [Y]
+    Z = np.zeros(X.shape)
+    for xi in x_images:
+        for yi in y_images:
+            Z += kernel.evaluate(np.vstack([xi.ravel(), yi.ravel()])).reshape(X.shape)
+    return Z
+
+def highestDensityPoint(x_data, y_data, fold_x=False, wrap_y=False):
     # totally cribbed this from AI answer on Google Search. Feel somewhat guilty about it. 
     # Googled: "python find highest density in set of points"
-    x_data = np.array(x_data)
-    y_data = np.array(y_data)
+    x_data = np.array(x_data, dtype=float)
+    y_data = np.array(y_data, dtype=float)
     xy = np.vstack([x_data, y_data])
     try:
         kernel = stats.gaussian_kde(xy)
@@ -594,11 +636,14 @@ def highestDensityPoint(x_data, y_data):
     y_pad = max(0.05, 0.1 * np.ptp(y_data))
     x_grid = np.linspace(x_data.min() - x_pad, x_data.max() + x_pad, 100)
     y_grid = np.linspace(y_data.min() - y_pad, y_data.max() + y_pad, 100)
+    if fold_x:   # folded contralateral offsets live in [0, 1/2]
+        x_grid = np.linspace(0, 0.5, 101)
+    if wrap_y:   # ipsilateral offsets are phases in [0, 1)
+        y_grid = np.linspace(0, 1, 200, endpoint=False)
     X, Y = np.meshgrid(x_grid, y_grid)
 
-    # Evaluate the KDE on the grid points
-    Z = kernel.evaluate(np.vstack([X.ravel(), Y.ravel()]))
-    Z = Z.reshape(X.shape)
+    # Evaluate the KDE on the grid points (reflected / wrapped so there is no edge bias)
+    Z = offsetDensity(x_data, y_data, X, Y, fold_x=fold_x, wrap_y=wrap_y)
 
     ##### Find the maximum density and its coordinates
     max_density_index = np.argmax(Z)
@@ -622,14 +667,17 @@ def plotPointCircle(ax, point, threshold, circcolor = 'r'):
     ax.add_patch(circle1)
     return ax
 
-def findBestPoint(target_points, sample_points, threshold):
+def findBestPoint(target_points, sample_points, threshold, wrap_y=False):
     # given a set of target_points
     # find the single target point (best_target) within that set that has best % of sample_points within a threshold distance
     # ... see highestDensityPoint here for finding the single point of highest density given a set of coordinates
     samples = np.asarray(sample_points, dtype=float)
     best_target, match_percentage = target_points[0], 0.0  # (0% if no sample is close to any target)
     for target in target_points:
-        distances_to_target = np.linalg.norm(samples - np.asarray(target, dtype=float), axis=1)
+        if wrap_y:
+            distances_to_target = offsetDistances(samples, target, wrap_y=True)
+        else:
+            distances_to_target = np.linalg.norm(samples - np.asarray(target, dtype=float), axis=1)
         threshold_percentage = np.round(np.count_nonzero(distances_to_target <= threshold) / len(samples) * 100, 1)
         if threshold_percentage > match_percentage:
             best_target = target
@@ -745,20 +793,49 @@ def plotHeatMap(ax, xdata, ydata, levels = 50, fill=True, colormap = 'Grays', th
     ax.set_facecolor(ax_background)
     return ax
 
-def plotOffsetHeatMap(ax, coordinated_legs, contra_swing_offset_proportions, ipsi_swing_offset_proportions, threshold, contra_one_side=True, colormap_name='Grays'):
-
+def plotOffsetHeatMap(ax, coordinated_legs, contra_swing_offset_proportions, ipsi_swing_offset_proportions, threshold,
+                      contra_one_side=True, colormap_name='Grays', center=None, half_width=0.5):
+    '''
+    Heat map of contralateral vs. ipsilateral swing-onset offsets.
+    contra_one_side: fold contralateral offsets into [0, 1/2] (x and 1-x are the same relationship)
+    center: draw the folded density mirrored about 1/2, with the x axis from 1/2 - half_width
+            to 1/2 + half_width, so a cloud near 1/2 is shown whole (default: params['center contra'])
+    The density is a Gaussian KDE reflected at 0 and 1/2 and wrapped in the ipsilateral direction,
+    so there is no edge bias at 1/2 or at 0/1 (same density as highestDensityPoint).
+    '''
+    if center is None:
+        center = setupParameters()['center contra']
     stepsize = 1/len(coordinated_legs)
     halfstepsize = stepsize/2
+    cmap = plt.get_cmap(colormap_name)
 
+    ipsis = np.mod(np.asarray(ipsi_swing_offset_proportions, dtype=float), 1)
     if contra_one_side:
-        contra_swing_offset_proportions = [1-x if x > 0.5 + halfstepsize else x for x in contra_swing_offset_proportions]
-        maxbound = 0.51 + threshold
+        contras = foldContra(contra_swing_offset_proportions)
+        if center:
+            xlims = [0.5 - half_width, 0.5 + half_width]
+        else:
+            xlims = [0 - halfstepsize, 0.5 + halfstepsize]
+        x_grid = np.linspace(xlims[0], xlims[1], 201)
+        y_grid = np.linspace(0 - halfstepsize, 1 + halfstepsize, 241)
+        X, Y = np.meshgrid(x_grid, y_grid)
+        # evaluate the folded density at the folded position of each grid point (mirror image beyond 1/2)
+        Z = offsetDensity(contras, ipsis, foldContra(X), np.mod(Y, 1), fold_x=True, wrap_y=True)
     else:
-        maxbound = 1 + halfstepsize
+        contras = np.mod(np.asarray(contra_swing_offset_proportions, dtype=float), 1)
+        xlims = [0 - halfstepsize, 1 + halfstepsize]
+        x_grid = np.linspace(xlims[0], xlims[1], 241)
+        y_grid = np.linspace(0 - halfstepsize, 1 + halfstepsize, 241)
+        X, Y = np.meshgrid(x_grid, y_grid)
+        # both offsets are phases: wrap in both directions
+        kernel = stats.gaussian_kde(np.vstack([contras, ipsis]))
+        Z = np.zeros(X.shape)
+        for dx in [-1, 0, 1]:
+            for dy in [-1, 0, 1]:
+                Z += kernel.evaluate(np.vstack([np.mod(X, 1).ravel() + dx, np.mod(Y, 1).ravel() + dy])).reshape(X.shape)
 
-    ax = plotHeatMap(ax=ax, xdata=contra_swing_offset_proportions, ydata=ipsi_swing_offset_proportions, 
-                    fill=True, colormap=colormap_name, thresh=0, levels=50)
-    # ax.scatter(contra_swing_offset_proportions, ipsi_swing_offset_proportions) # testing
+    ax.contourf(X, Y, Z, levels=50, cmap=cmap)
+    ax.set_facecolor(cmap(0))
 
     tick_locations, tick_labels = getFractionTicks(len(coordinated_legs))
     ax.set_xticks(tick_locations, tick_labels)
@@ -766,7 +843,7 @@ def plotOffsetHeatMap(ax, coordinated_legs, contra_swing_offset_proportions, ips
 
     ax.set_xlabel('Contralateral Offset', fontsize=14)
     ax.set_ylabel('Ipsilateral Offset', fontsize=14)
-    ax.set_xlim([0-halfstepsize, maxbound])
+    ax.set_xlim(xlims)
     ax.set_ylim([0-halfstepsize, 1+halfstepsize])
     ax.set_aspect('equal', adjustable='box')
     ax.set_title('Coordinated Legs', fontsize=16)
