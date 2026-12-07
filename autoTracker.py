@@ -125,6 +125,15 @@ def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
     # measurement, or other clips of the same animal).
     expected_length, expected_width, expected_source = gaitFunctions.expectedBodySize(movie_file)
     nothing_moves = animal_area is None
+    measured = None
+    if expected_length is None and ask_if_unsure:
+        # no manual measurement and no other clips of this animal: the check needs a size,
+        # so ask to measure the animal now (saved as the manual measurement)
+        print('\n... no expected size for this animal (no manual measurement, no other clips of it)')
+        if input(' ... measure its length and width now? (y/n)  ').strip().lower().startswith('y'):
+            measured = measureAnimal(movie_file, excel_filename, title_note='measure the animal')
+            if measured is not None:
+                expected_length, expected_width, expected_source = measured[0], measured[1], 'manual measurement'
     wrong_size = not nothing_moves and gaitFunctions.sizeMismatch(body_length, expected_length)
     if nothing_moves or wrong_size:
         if nothing_moves:
@@ -135,7 +144,8 @@ def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
         print('*** The animal may be MOTIONLESS: then it is part of the background image and cannot be tracked')
         choice = askMotionless(can_track=not nothing_moves) if ask_if_unsure else 's'
         if choice == 'm':
-            df = recordMotionless(movie_file, excel_filename, times, expected_length, expected_width, difference_threshold)
+            df = recordMotionless(movie_file, excel_filename, times, expected_length, expected_width, difference_threshold,
+                                  measured=measured)
             if df is not None and analyze:
                 import analyzeTrack
                 analyzeTrack.main(movie_file, bl_speed_threshold=bl_speed_threshold)
@@ -205,7 +215,7 @@ def askMotionless(can_track=True):
             return selection
 
 def recordMotionless(movie_file, excel_filename, times, expected_length=None, expected_width=None,
-                     difference_threshold=0):
+                     difference_threshold=0, measured=None):
     '''
     A MOTIONLESS animal: click on it in the first frame, measure its length and width on
     a close-up (as in manualCritterMeasurement), and save a still track at its position
@@ -216,27 +226,17 @@ def recordMotionless(movie_file, excel_filename, times, expected_length=None, ex
     If you skip the measuring, the expected size is used (if known).
     Returns the pathtracking dataframe, or None if nothing was saved.
     '''
-    import manualCritterMeasurement as mcm
-    frame = mcm.getFrame(movie_file, 0)
-    if frame is None:
-        print('Could not read the first frame of ' + movie_file)
-        return None
-    frame_height, frame_width = frame.shape[:2]
-    print('\n... click on the MOTIONLESS animal')
-    xy = clickOnAnimal(movie_file)
-    if xy is None:
-        print('... no click: nothing saved for ' + movie_file)
-        return None
-    box_size = min(max(frame_width, frame_height), 3 * expected_length) if expected_length else max(frame_width, frame_height) / 3
-    clip_name = os.path.basename(os.path.splitext(movie_file)[0])
-    print('... measure the animal: drag a line for the LENGTH, Enter, then the WIDTH, Enter (s = skip)')
-    result = mcm.measureZoomed(frame, xy, box_size, title=clip_name + '   frame 1 (motionless animal)')
-    if result is not None:
-        length, width, length_line, width_line = result
-        center = ((length_line[0][0] + length_line[1][0]) / 2, (length_line[0][1] + length_line[1][1]) / 2)
-        print(' ... length ' + str(round(length, 1)) + ' pixels, width ' + str(round(width, 1)) + ' pixels')
+    if measured is None:  # (length, width, center) if just measured in main
+        measured = measureAnimal(movie_file, excel_filename, expected_length, title_note='motionless animal')
+    if measured is not None:
+        length, width, center = measured
     elif expected_length and expected_width:
-        length, width, center = expected_length, expected_width, xy
+        print('... click on the animal (to place the still track)')
+        center = clickOnAnimal(movie_file)
+        if center is None:
+            print('... no click: nothing saved for ' + movie_file)
+            return None
+        length, width = expected_length, expected_width
         print('... not measured: using the expected size (' + str(int(length)) + ' x ' + str(int(width)) + ' pixels)')
     else:
         print('... not measured, and no expected size: nothing saved for ' + movie_file)
@@ -255,14 +255,42 @@ def recordMotionless(movie_file, excel_filename, times, expected_length=None, ex
     print('Saving a still track (motionless animal) for ' + movie_file)
     with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name='pathtracking')
-    if result is not None:
-        path_stats = mcm.loadPathStats(excel_filename)
-        path_stats['manual length (pixels)'] = round(length, 2)
-        path_stats['manual width (pixels)'] = round(width, 2)
-        path_stats['manual measurement frame'] = 1
-        mcm.savePathStats(excel_filename, path_stats)
-        mcm.saveMeasuredFrame(clip_name, frame, length_line, width_line, center, box_size)
     return df
+
+def measureAnimal(movie_file, excel_filename, expected_length=None, title_note=''):
+    '''
+    Click on the animal in the first frame, then measure its LENGTH and WIDTH on a close-up
+    (as in manualCritterMeasurement). Saved as 'manual length (pixels)', 'manual width (pixels)'
+    and 'manual measurement frame' in path_stats, and the frame in measured_frames/.
+    Returns (length, width, center) in pixels, or None if skipped.
+    '''
+    import manualCritterMeasurement as mcm
+    frame = mcm.getFrame(movie_file, 0)
+    if frame is None:
+        print('Could not read the first frame of ' + movie_file)
+        return None
+    frame_height, frame_width = frame.shape[:2]
+    print('\n... click on the animal')
+    xy = clickOnAnimal(movie_file)
+    if xy is None:
+        return None
+    box_size = min(max(frame_width, frame_height), 3 * expected_length) if expected_length else max(frame_width, frame_height) / 3
+    clip_name = os.path.basename(os.path.splitext(movie_file)[0])
+    print('... measure the animal: drag a line for the LENGTH, Enter, then the WIDTH, Enter (r = redo, s = skip)')
+    result = mcm.measureZoomed(frame, xy, box_size, title=clip_name + '   frame 1' + ('   (' + title_note + ')' if title_note else ''))
+    if result is None:
+        print(' ... not measured')
+        return None
+    length, width, length_line, width_line = result
+    center = ((length_line[0][0] + length_line[1][0]) / 2, (length_line[0][1] + length_line[1][1]) / 2)
+    print(' ... length ' + str(round(length, 1)) + ' pixels, width ' + str(round(width, 1)) + ' pixels')
+    path_stats = mcm.loadPathStats(excel_filename)
+    path_stats['manual length (pixels)'] = round(length, 2)
+    path_stats['manual width (pixels)'] = round(width, 2)
+    path_stats['manual measurement frame'] = 1
+    mcm.savePathStats(excel_filename, path_stats)
+    mcm.saveMeasuredFrame(clip_name, frame, length_line, width_line, center, box_size)
+    return length, width, center
 
 def continue_tracking():
     selection = input('\n ... (r)edo the tracking, (s)kip for now, or (q)uit entirely?  ')
