@@ -14,3 +14,4 @@ __pycache__/coordination.cpython-313.pyc
 /__pycache__
 Claude outputs/coordination_measures_milnesium_vs_exemplaris.csv
 Claude outputs/heatmap_comparison_milnesium_vs_exemplaris.csv
+Claude outputs/milnesium_animals_step_data.csv

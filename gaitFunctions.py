@@ -34,6 +34,37 @@ def fileStem(file_name):
     ''' file name without its extension: 'folder/clip_1.5-3.mp4' -> 'folder/clip_1.5-3' '''
     return os.path.splitext(file_name)[0]
 
+def skippedStepBouts(movie_file):
+    '''
+    steptracking sheets of this clip that are marked 'skipped' in the step tracking plan
+    (step_tracking_plan.csv in the clip's folder, from cruiseSummaries / trackBatch step 9),
+    as {sheet name: (start, end) in seconds}. Empty if there is no plan.
+    '''
+    import csv
+    folder = os.path.dirname(os.path.abspath(movie_file))
+    plan_file = os.path.join(folder, 'step_tracking_plan.csv')
+    if not os.path.exists(plan_file):
+        return {}
+    clip = os.path.basename(fileStem(movie_file))
+    skipped = {}
+    with open(plan_file, newline='') as f:
+        for row in csv.DictReader(f):
+            if row.get('status') == 'skipped' and row.get('sheet') and fileStem(row.get('clip', '')) == clip:
+                try:
+                    skipped[row['sheet']] = (float(row['start']), float(row['end']))
+                except (TypeError, ValueError):
+                    skipped[row['sheet']] = (np.nan, np.nan)
+    return skipped
+
+def stepTrackingSheets(excel_filename, movie_file=None):
+    '''
+    the steptracking sheets of a clip's excel file, leaving out bouts that are
+    skipped in the step tracking plan. Returns (sheets to use, skipped sheets).
+    '''
+    sheets = sorted(x for x in pd.ExcelFile(excel_filename).sheet_names if 'steptracking' in x)
+    skipped = skippedStepBouts(movie_file or excel_filename)
+    return [s for s in sheets if s not in skipped], [s for s in sheets if s in skipped]
+
 #### video parameters and files associated with a video clip
 
 def getVideoData(movie_file, printOut = True):
@@ -1285,12 +1316,10 @@ def getGaits(movie_file, species):
     
     ## collect the steptracking sheets from this excel file 
     excel_file_exists, excel_filename = checkForExcel(movie_file)  
-    xl = pd.ExcelFile(excel_filename)
-    sheets = xl.sheet_names
-    steptracking_sheets = sorted([x for x in sheets if 'steptracking' in x ])
+    steptracking_sheets, skipped_sheets = stepTrackingSheets(excel_filename, movie_file)  # skipped bouts left out
     
     if not steptracking_sheets:
-        sys.exit('No steptracking sheets in ' + excel_filename + ': run frameStepper.py first')
+        sys.exit('No steptracking sheets (other than skipped bouts) in ' + excel_filename + ': run frameStepper.py first')
 
     ## initialize leg_matrix
     leg_matrix = []
@@ -1309,6 +1338,8 @@ def getGaits(movie_file, species):
             mov_data, excel_filename = loadUpDownData(excel_filename, steptracking_sheet)
             for leg in mov_data.keys():
                 vals = np.array([float(x) for x in str(mov_data[leg]).split()])
+                if len(vals) == 0:
+                    continue  # e.g. a rear leg held up for the whole bout (no touchdowns)
                 if np.min(vals) < bout_start_time:
                     bout_start_time = np.min(vals)
                 if np.max(vals) > bout_end_time:

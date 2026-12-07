@@ -27,6 +27,7 @@ usage:
 
 import glob
 import os
+import re
 import warnings
 from collections import defaultdict
 import numpy as np
@@ -99,6 +100,21 @@ def findClips():
     if missing:
         print('These movies have no excel file (left out):\n  ' + '\n  '.join(m for m, e in missing))
     return clips
+
+def withoutSkipped(df, skipped, time_column):
+    ''' rows of a clip's step_timing or gait_styles that are not inside a skipped bout '''
+    if df is None or time_column not in df.columns:
+        return df
+    times = pd.to_numeric(df[time_column], errors='coerce').values
+    inside = np.zeros(len(df), dtype=bool)
+    for sheet, (start, end) in skipped.items():
+        if not (np.isfinite(start) and np.isfinite(end)):  # no times in the plan: use the sheet name
+            match = re.search(r'steptracking_(\d+)-(\d+)', sheet)
+            if not match:
+                continue
+            start, end = int(match.group(1)), int(match.group(2)) + 1
+        inside |= (times >= start) & (times <= end)
+    return df[~inside] if inside.any() else df
 
 def text(info, key):
     ''' a value from the identity sheet as text ('' if missing) '''
@@ -349,11 +365,24 @@ def main(saveExcel=True):
         addPath(pool, uid, movie, excel)
 
         steps = gaitFunctions.loadStepData(movie, excel)
+        gaits = gaitFunctions.loadGaitData(movie, excel)
+
+        # bouts skipped in the step tracking plan are left out (also when step_timing is older than the skip)
+        skipped = gaitFunctions.skippedStepBouts(movie)
+        if skipped:
+            used_sheets, skipped_sheets = gaitFunctions.stepTrackingSheets(excel, movie)
+            if not used_sheets:
+                print(' ... every tracked bout is skipped in the step tracking plan: no steps or gaits from this clip')
+                steps, gaits = None, None
+            else:
+                print(' ... leaving out skipped ' + ', '.join(skipped_sheets))
+                steps = withoutSkipped(steps, skipped, 'DownTime')
+                gaits = withoutSkipped(gaits, skipped, 'frametimes')
+
         if steps is not None:
             step_frames.append(labelled(steps, identity))
             addSteps(pool, uid, steps, coordinated_legs, special_legs)
 
-        gaits = gaitFunctions.loadGaitData(movie, excel)
         if gaits is not None:
             gaits = gaits[gaits['coordinated_icps'] != 'no data']  # only frames with gait data
             gait_frames.append(labelled(gaits, identity))

@@ -22,13 +22,20 @@ def main(movie_file):
     # load excel file for this movie file        
     excel_file_exists, excel_filename = gaitFunctions.checkForExcel(movie_file.split('.')[0]) 
     
-    # find steptracking sheets in this excel file
+    # find steptracking sheets in this excel file (bouts skipped in the step tracking plan are left out)
     xl = pd.ExcelFile(excel_filename)
     sheets = xl.sheet_names
-    steptracking_sheets = sorted([x for x in sheets if 'steptracking' in x ])
+    steptracking_sheets, skipped_sheets = gaitFunctions.stepTrackingSheets(excel_filename, movie_file)
+    if skipped_sheets:
+        print('... leaving out ' + ', '.join(skipped_sheets) + ' (skipped in the step tracking plan)')
     
     if len(steptracking_sheets) == 0:
-        print('No step tracking data for ' + movie_file)
+        if skipped_sheets:
+            # every tracked bout of this clip is skipped: remove old results so they are not combined
+            removeOldStepSheets(excel_filename, sheets)
+            print('No step tracking data to analyze for ' + movie_file + ' (all bouts skipped)')
+        else:
+            print('No step tracking data for ' + movie_file)
         return
     else:
         print('\nAnalyzing step data for ' + movie_file)
@@ -44,13 +51,7 @@ def main(movie_file):
     pathstats_df = pd.read_excel(excel_filename, sheet_name='path_stats', index_col=None)
     
     # get rid of old sheets if present step_timing, gait_styles, step_stats
-    wb = load_workbook(excel_filename)
-    old_sheets = ['step_timing', 'gait_styles', 'step_stats']
-    for sheet in old_sheets:
-        if sheet in sheets:
-            print('... Removing old ' + sheet)
-            wb.remove(wb[sheet])
-    wb.save(excel_filename)
+    removeOldStepSheets(excel_filename, sheets)
         
     # get steptracking bouts from steptracking sheets
     steptracking_bouts = getStepTrackingBouts(excel_filename, steptracking_sheets)
@@ -85,11 +86,18 @@ def main(movie_file):
                 return
     
             # get timing and step characteristics for all gait cycles for this leg
-            downs = up_down_times[ref_leg]['d']
-            ups = up_down_times[ref_leg]['u']
+            downs = up_down_times[ref_leg].get('d', [])
+            ups = up_down_times[ref_leg].get('u', [])
             
-            downs, ups, stance_times, swing_times, gait_cycles, duty_factors, mid_swings = gaitFunctions.getStepSummary(downs,ups)
+            if len(downs) > 0 and len(ups) > 0:
+                downs, ups, stance_times, swing_times, gait_cycles, duty_factors, mid_swings = gaitFunctions.getStepSummary(downs,ups)
+            else:
+                stance_times = []
             if len(stance_times) == 0:
+                if ref_leg in legs[-2:] and len(downs) + len(ups) > 0:
+                    # a rear leg can be held up (or down) for a whole bout: no complete steps, but not an error
+                    print('... ' + ref_leg + ' has no complete step in ' + steptracking_sheet + ' (held up or down): no steps for this leg')
+                    continue
                 badLeg(ref_leg, movie_file)
                 return
             
@@ -265,6 +273,17 @@ def metachronalRatioAndBearing(step_data_df, pathtracking_df):
     
     return step_data_df
 
+def removeOldStepSheets(excel_filename, sheets):
+    ''' remove the step_timing, gait_styles and step_stats sheets (if present) from an excel file '''
+    old_sheets = [s for s in ['step_timing', 'gait_styles', 'step_stats'] if s in sheets]
+    if not old_sheets:
+        return
+    wb = load_workbook(excel_filename)
+    for sheet in old_sheets:
+        print('... Removing old ' + sheet)
+        wb.remove(wb[sheet])
+    wb.save(excel_filename)
+
 def badLeg(leg, movie_file):
     print('\n **** No data for ' + leg + ' ****')
     print(' **** steptracking is problematic in ' + movie_file + ' ****\n')
@@ -278,6 +297,8 @@ def getStepTrackingBouts(excel_file, steptracking_sheets):
         mov_data, excel_file = gaitFunctions.loadUpDownData(excel_file, sheet)
         for leg in mov_data.keys():
             vals = np.array([float(x) for x in mov_data[leg].split()])
+            if len(vals) == 0:
+                continue  # e.g. a rear leg held up for the whole bout (no touchdowns)
             if np.min(vals) < earliest_time:
                 earliest_time = np.min(vals)
             if np.max(vals) > latest_time:
