@@ -2249,3 +2249,69 @@ def pairwiseStats(pair, testtype='pair'):
     if normal and equal_variance:
         return stats.ttest_ind(pair[0], pair[1]).pvalue, 'T-test'
     return stats.mannwhitneyu(pair[0], pair[1]).pvalue, 'Mann-Whitney U'
+
+#### motionless animals and size checks (autoTracker, analyzeTrack) ##########
+
+SIZE_MISMATCH = 2.0  # tracked length more than 2x off the expected length = not the animal
+
+def animalID(movie_file):
+    ''' 20240926-s05-t09_036-048.mp4 -> 20240926-s05-t09 (the animal, as in combineClips) '''
+    stem = os.path.splitext(os.path.basename(movie_file))[0]
+    return stem.split('_')[0] if stem.startswith('20') else stem
+
+def expectedBodySize(movie_file, other_clips=True):
+    '''
+    The expected body length and width (pixels) of the animal in a clip, to check that
+    tracking found the animal and not debris:
+      1. the clip's own manual measurement (path_stats), else
+      2. (other_clips) the median 'body length (pixels)' / 'body width (pixels)' of other
+         analyzed clips of the same animal in the folder (clips with a tracking warning left out)
+    Returns (length, width, source), or (None, None, '') if nothing is known.
+    '''
+    ps = loadPathStats(movie_file)
+    try:
+        length = float(ps.get('manual length (pixels)', np.nan))
+        width = float(ps.get('manual width (pixels)', np.nan))
+    except (TypeError, ValueError):
+        length, width = np.nan, np.nan
+    if np.isfinite(length) and length > 0:
+        return length, (width if np.isfinite(width) and width > 0 else None), 'manual measurement'
+    if not other_clips:
+        return None, None, ''
+    folder = os.path.dirname(movie_file) or '.'
+    me = os.path.basename(fileStem(movie_file))
+    lengths, widths = [], []
+    for excel_file in glob.glob(os.path.join(folder, animalID(movie_file) + '_*.xlsx')):
+        if os.path.basename(fileStem(excel_file)) == me:
+            continue
+        other = loadPathStats(excel_file)
+        if str(other.get('tracking warning', '')).strip() not in ['', 'nan']:
+            continue
+        try:
+            l, w = float(other.get('body length (pixels)', np.nan)), float(other.get('body width (pixels)', np.nan))
+        except (TypeError, ValueError):
+            continue
+        if np.isfinite(l) and l > 0:
+            lengths.append(l)
+            if np.isfinite(w) and w > 0:
+                widths.append(w)
+    if lengths:
+        return (float(np.median(lengths)), float(np.median(widths)) if widths else None,
+                'other clips of this animal (' + str(len(lengths)) + ')')
+    return None, None, ''
+
+def sizeMismatch(tracked_length, expected_length):
+    ''' True if the tracked length is more than SIZE_MISMATCH times off the expected length '''
+    try:
+        tracked_length, expected_length = float(tracked_length), float(expected_length)
+    except (TypeError, ValueError):
+        return False
+    if not (np.isfinite(tracked_length) and np.isfinite(expected_length)) or expected_length <= 0:
+        return False
+    ratio = tracked_length / expected_length
+    return ratio < 1 / SIZE_MISMATCH or ratio > SIZE_MISMATCH
+
+def isMotionless(tracked_data):
+    ''' True if the clip was recorded as a motionless animal (autoTracker: tracking_status = motionless) '''
+    return ('tracking_status' in tracked_data.columns and len(tracked_data) > 0 and
+            bool(np.all(tracked_data['tracking_status'].astype(str).values == 'motionless')))

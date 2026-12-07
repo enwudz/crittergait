@@ -125,6 +125,19 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
     if body_length_pixels != np.median(lengths):
         print(' ... using the manual body length (' + str(round(body_length_pixels, 1)) + ' pixels; tracked median ' +
               str(round(np.median(lengths), 1)) + ')')
+
+    # a motionless animal (recorded by autoTracker as a still track): no movement, no cruising
+    motionless = gaitFunctions.isMotionless(tracked_data)
+    # CHECK: is the tracked object the size of the animal (manual measurement)? If not, the
+    # track is probably debris (e.g. a motionless animal hidden in the background image), so
+    # nothing in this clip counts as moving or cruising until it is tracked again
+    tracking_warning = ''
+    if motionless:
+        print(' ... MOTIONLESS animal (still track): no movement, no cruising')
+    elif gaitFunctions.sizeMismatch(np.median(lengths), manual_length):
+        tracking_warning = ('tracked object is ' + str(round(np.median(lengths) / float(manual_length), 2)) +
+                            'x the manual body length: probably not the animal (motionless animal in the background?); run autoTracker again')
+        print(' *** WARNING: ' + tracking_warning)
         
     
     # get coordinates of centroids at every frame    
@@ -179,6 +192,10 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
     explore_increment = 1 # in seconds
     explore_vec, explore_list = getExplore(explore_increment, frametimes, smoothedx, smoothedy, cumulative_distance)
     
+    if motionless or tracking_warning:
+        stops = np.ones(len(stops))
+        turns = np.zeros(len(turns))
+
     if all_cruise:
         stops = np.zeros(len(stops))
         turns = np.zeros(len(turns))
@@ -233,6 +250,8 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
         except:
             tracking_confidence = 100
             pixel_threshold = 100
+    if motionless:
+        confidence_method = 'motionless animal: still track at the position clicked'
         
     #### print out some info about this clip
     print('\n ... Clip duration: ' + str(np.round(clip_duration,1)) + ' secs, normalized speed: ' + 
@@ -334,7 +353,8 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
                   'cruise bout durations', 'cruise bout timing', 'average cruising speed', 'cruising bodylengths/sec',
                   'cumulative bearings','bearings during cruising','bin duration',
                   'pixel threshold','tracking confidence','tracking confidence method',
-                  'cruise definition', 'cruise speed threshold (bodylengths/sec)']
+                  'cruise definition', 'cruise speed threshold (bodylengths/sec)',
+                  'motionless', 'tracking warning']
     vals = [scale, unit, median_area_pixels, median_area_scaled,
             median_length_pixels, median_length_scaled, manual_length,
             median_width_pixels, median_width_scaled, manual_width, manual_frame,
@@ -346,7 +366,8 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
             durations_string, timing_string, average_cruising_speed_scaled, cruising_bodylength_speed,
             cumulative_bearings, total_cruising_degrees, time_increment, 
             pixel_threshold, tracking_confidence, confidence_method,
-            cruise_definition, cruise_speed if cruise_speed is not None else np.nan]
+            cruise_definition, cruise_speed if cruise_speed is not None else np.nan,
+            'yes' if motionless else 'no', tracking_warning]
     
     path_stats = zip(parameters, vals)
     df2 = pd.DataFrame(path_stats)
@@ -514,6 +535,8 @@ def movingSpeeds(movie_file):
         pass
     speed = df['speed'].values[:-1] / body_length  # last frame has no speed
     moving = df['stops'].values[:-1] == 0
+    if gaitFunctions.isMotionless(df) or not np.any(moving):
+        return speed[:0], len(speed), 0.0  # motionless (or a track that is not the animal): no movement
     total_bodylengths = np.sum(df['distance'].values) / body_length
     return speed[moving], len(speed), total_bodylengths
 

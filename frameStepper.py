@@ -862,6 +862,39 @@ class FrameStepper:
         cv2.waitKey(1)
         return self.feet
 
+def existingSheet(excel_file, start, end, sheet):
+    '''
+    If this bout has no sheet yet but an existing steptracking sheet overlaps it (for example
+    after the cruise bouts were redefined, which can change the whole seconds in the name),
+    use that sheet, and widen the window so all of its marks can be seen.
+    Returns (start, end, sheet).
+    '''
+    try:
+        names = pd.ExcelFile(excel_file).sheet_names
+    except Exception:
+        return start, end, sheet
+    if sheet in names:
+        return start, end, sheet
+    best, best_overlap = None, 0
+    for name in names:
+        if not name.startswith('steptracking_'):
+            continue
+        try:
+            a, b = [float(x) for x in name.split('_', 1)[1].split('-')]
+        except ValueError:
+            continue
+        overlap = min(end, b + 1) - max(start, a)
+        if overlap > best_overlap:
+            best, best_overlap = name, overlap
+    if best is None:
+        return start, end, sheet
+    marks = [float(x) for t in loadSheet(excel_file, best)['times'].dropna() for x in str(t).split()]
+    if marks:
+        start, end = min(start, min(marks)), max(end, max(marks))
+    print('... using the existing sheet ' + best + ' (it overlaps this bout); window ' +
+          str(round(start, 3)) + '-' + str(round(end, 3)) + ' s')
+    return start, end, best
+
 #### main ####################################################################
 
 def main(movie_file, resize=100, bout=None):
@@ -885,6 +918,7 @@ def main(movie_file, resize=100, bout=None):
         start, end = float(bout[0]), float(bout[1])
         print('Tracking ' + str(start) + '-' + str(end) + ' s')
     sheet = 'steptracking_' + str(int(start)) + '-' + str(int(end))
+    start, end, sheet = existingSheet(excel_file, start, end, sheet)
     in_bout = np.where((all_times >= start - 1e-6) & (all_times <= end + 1e-6))[0]
     first, last = int(in_bout[0]), int(in_bout[-1])
     times = all_times[first:last + 1]

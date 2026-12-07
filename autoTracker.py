@@ -19,6 +19,9 @@ Steps (see main):
                     moving along its body axis (best path over the whole clip)
   6. status       = ok / lookalike / ambiguous / size / edge / jump / lost for each frame
                     tracking confidence = % of frames that are ok
+     (after 4: if what moves is not the size of the animal (manual measurement, or
+      other clips of the same animal), or nothing moves, the animal may be MOTIONLESS
+      (part of the background): click on it and measure it, and a still track is saved)
   7. head         = which end is the head (from the direction of movement),
                     body_bearing and head_x, head_y for each frame
   8. save to the pathtracking sheet, then run analyzeTrack.py
@@ -109,15 +112,43 @@ def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
     # how big is the animal?
     if animal_area is None:
         animal_area, body_length = estimateAnimalSize(detections)
-        if animal_area is None:
-            print('Cannot find any objects at pixel threshold of ' + str(difference_threshold))
-            print('Tracking failed for ' + movie_file + ' ... try a lower threshold (e.g. 12)')
-            return
-        print('... estimated animal size from the video: area ' + str(int(animal_area)) +
-              ' pixels, length ' + str(int(body_length)) + ' pixels')
+        if animal_area is not None:
+            print('... estimated animal size from the video: area ' + str(int(animal_area)) +
+                  ' pixels, length ' + str(int(body_length)) + ' pixels')
     else:
         body_length = estimateBodyLength(detections, animal_area)
         print('... using animal area of ' + str(int(animal_area)) + ' pixels')
+
+    # CHECK: is what moves the size of the animal? A MOTIONLESS animal is part of the
+    # background image, so it cannot be seen; the 'animal' learned from the video is then
+    # debris (or there is nothing at all). Compare with the expected size (manual
+    # measurement, or other clips of the same animal).
+    expected_length, expected_width, expected_source = gaitFunctions.expectedBodySize(movie_file)
+    nothing_moves = animal_area is None
+    wrong_size = not nothing_moves and gaitFunctions.sizeMismatch(body_length, expected_length)
+    if nothing_moves or wrong_size:
+        if nothing_moves:
+            print('\n*** Nothing differs from the background at pixel threshold ' + str(difference_threshold))
+        else:
+            print('\n*** The moving object is ' + str(int(body_length)) + ' pixels long, but the animal should be about ' +
+                  str(int(expected_length)) + ' pixels (from ' + expected_source + '): it is probably NOT the animal')
+        print('*** The animal may be MOTIONLESS: then it is part of the background image and cannot be tracked')
+        choice = askMotionless(can_track=not nothing_moves) if ask_if_unsure else 's'
+        if choice == 'm':
+            df = recordMotionless(movie_file, excel_filename, times, expected_length, expected_width, difference_threshold)
+            if df is not None and analyze:
+                import analyzeTrack
+                analyzeTrack.main(movie_file, bl_speed_threshold=bl_speed_threshold)
+            return df
+        if choice == 's':
+            if not ask_if_unsure:
+                print('... not saved. To record a motionless animal (and measure it), run: python autoTracker.py ' + movie_file)
+            else:
+                print('... skipped: tracking not saved for ' + movie_file)
+            if nothing_moves:
+                print('    (if the animal does move, try a lower threshold, e.g. 12)')
+            return
+        print('... tracking anyway')
 
     # PASS 2: choose the animal in each frame (best size + smoothest path over the whole clip)
     track_df = chooseTrack(times, detections, animal_area, body_length, animal_xy=animal_xy)
@@ -161,6 +192,76 @@ def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
     if showTracking:
         replayTracking(movie_file, track_df, loadStopsTurns(excel_filename, track_df['times'].values))
 
+    return df
+
+def askMotionless(can_track=True):
+    ''' m = record a motionless animal, t = track anyway, s = skip '''
+    options = '(m)otionless animal: click on it and measure it'
+    options += ', (t)rack anyway' if can_track else ''
+    options += ', or (s)kip?  '
+    while True:
+        selection = input('\n ... ' + options).strip().lower()
+        if selection in ['m', 's'] or (selection == 't' and can_track):
+            return selection
+
+def recordMotionless(movie_file, excel_filename, times, expected_length=None, expected_width=None,
+                     difference_threshold=0):
+    '''
+    A MOTIONLESS animal: click on it in the first frame, measure its length and width on
+    a close-up (as in manualCritterMeasurement), and save a still track at its position
+    with tracking_status = motionless in every frame. analyzeTrack then reports no
+    movement, no cruising and no steps, and the group cruise speed leaves it out.
+    The measurements are saved as 'manual length (pixels)', 'manual width (pixels)' and
+    'manual measurement frame' in path_stats (and the frame in measured_frames/).
+    If you skip the measuring, the expected size is used (if known).
+    Returns the pathtracking dataframe, or None if nothing was saved.
+    '''
+    import manualCritterMeasurement as mcm
+    frame = mcm.getFrame(movie_file, 0)
+    if frame is None:
+        print('Could not read the first frame of ' + movie_file)
+        return None
+    frame_height, frame_width = frame.shape[:2]
+    print('\n... click on the MOTIONLESS animal')
+    xy = clickOnAnimal(movie_file)
+    if xy is None:
+        print('... no click: nothing saved for ' + movie_file)
+        return None
+    box_size = min(max(frame_width, frame_height), 3 * expected_length) if expected_length else max(frame_width, frame_height) / 3
+    clip_name = os.path.basename(os.path.splitext(movie_file)[0])
+    print('... measure the animal: drag a line for the LENGTH, Enter, then the WIDTH, Enter (s = skip)')
+    result = mcm.measureZoomed(frame, xy, box_size, title=clip_name + '   frame 1 (motionless animal)')
+    if result is not None:
+        length, width, length_line, width_line = result
+        center = ((length_line[0][0] + length_line[1][0]) / 2, (length_line[0][1] + length_line[1][1]) / 2)
+        print(' ... length ' + str(round(length, 1)) + ' pixels, width ' + str(round(width, 1)) + ' pixels')
+    elif expected_length and expected_width:
+        length, width, center = expected_length, expected_width, xy
+        print('... not measured: using the expected size (' + str(int(length)) + ' x ' + str(int(width)) + ' pixels)')
+    else:
+        print('... not measured, and no expected size: nothing saved for ' + movie_file)
+        return None
+
+    n = len(times)
+    df = pd.DataFrame({'times': times,
+                       'xcoords': [center[0]] * n, 'ycoords': [center[1]] * n,
+                       'areas': [np.pi / 4 * length * width] * n,
+                       'lengths': [length] * n, 'widths': [width] * n,
+                       'tracking_uncertainty_' + str(difference_threshold): [False] * n,
+                       'tracking_status': ['motionless'] * n,
+                       'body_bearing': [np.nan] * n,
+                       'head_x': [center[0]] * n, 'head_y': [center[1]] * n,
+                       'head_from': ['unknown'] * n})
+    print('Saving a still track (motionless animal) for ' + movie_file)
+    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+        df.to_excel(writer, index=False, sheet_name='pathtracking')
+    if result is not None:
+        path_stats = mcm.loadPathStats(excel_filename)
+        path_stats['manual length (pixels)'] = round(length, 2)
+        path_stats['manual width (pixels)'] = round(width, 2)
+        path_stats['manual measurement frame'] = 1
+        mcm.savePathStats(excel_filename, path_stats)
+        mcm.saveMeasuredFrame(clip_name, frame, length_line, width_line, center, box_size)
     return df
 
 def continue_tracking():
