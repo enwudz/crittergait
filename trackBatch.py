@@ -391,26 +391,31 @@ def runStep(step):
 
     elif script == 'analyzeTrack.py':
         import analyzeTrack
-        bls = askNumber('Speed (body lengths / sec) below which the animal counts as stopped', 0.1)
         checkScale()
         saved = analyzeTrack.loadCruiseSpeed('.')
+        saved_stop = analyzeTrack.loadStopSpeed('.')
         print('\nHow should cruising be defined?')
         print('   s = standard: no stops and no turns, for at least 3 seconds')
-        print('   g = group: at or above 80% of the average speed of the active individuals in')
-        print('       the clips you chose (active = moved at least 1 body length), no stops,')
-        print('       no turns, for at least 3 seconds')
+        print('   g = group: stop speed = 0.3 x the median walking speed of the active individuals')
+        print('       in the clips you chose (active = moved at least 1 body length); cruising = at or')
+        print('       above 80% of their average speed while moving, no stops, no turns, for at least 3 seconds')
         if saved is not None:
-            print('   f = this folder\'s saved group cruise speed: ' + str(saved) + ' body lengths/sec (cruise_speed.txt)')
+            print('   f = this folder\'s saved group speeds (cruise_speed.txt): cruise ' + str(saved) +
+                  ', stop ' + str(saved_stop if saved_stop is not None else analyzeTrack.DEFAULT_STOP_SPEED) + ' body lengths/sec')
         default = 'f' if saved is not None else 's'
         choice = input('Choose [' + default + ']: ').strip().lower() or default
         if choice.startswith('g'):
             print('\n... the group is the ' + str(len(selected)) + ' clips you chose')
             start_time = time.time()
-            group = lambda files: analyzeTrack.groupCruiseSpeed(files, fraction=0.8, min_bodylengths=1.0, bl_speed_threshold=bls)
+            group = lambda files: analyzeTrack.groupCruiseSpeed(files, fraction=0.8, min_bodylengths=1.0, bl_speed_threshold='relative')
             outcome = runOne(label + ' (group)', group, selected)
             printSummary(label + ' (group)', [(str(len(selected)) + ' clips', outcome)], time.time() - start_time)
             return
         cruise = saved if (choice.startswith('f') and saved is not None) else None
+        if choice.startswith('f') and saved_stop is not None:
+            bls = saved_stop
+        else:
+            bls = askNumber('Speed (body lengths / sec) below which the animal counts as stopped', analyzeTrack.DEFAULT_STOP_SPEED)
         if cruise is None and saved is not None:
             print('... standard cruising for these clips (cruise_speed.txt is still here: later runs,')
             print('    like the analysis after autoTracker, will use it until you delete it)')

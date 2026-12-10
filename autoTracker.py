@@ -47,7 +47,7 @@ BLUR_AT_FULL_SIZE = 21  # median blur (pixels) that fills holes in the animal, a
 
 def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
          animal_area=None, animal_xy=None, ask_if_unsure=None,
-         analyze=True, bl_speed_threshold=0.1, redo='ask', detection_scale='auto'):
+         analyze=True, bl_speed_threshold='folder', redo='ask', detection_scale='auto'):
     '''
     Track the whole animal in a movie by background subtraction.
 
@@ -63,7 +63,8 @@ def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
         frame and ask you to click on the animal. Default = same as showTracking.
     analyze : if True (default), run analyzeTrack.py after successful tracking
         (smoothing, speed, stops, turns, cruise bouts -> path_stats sheet)
-    bl_speed_threshold : passed to analyzeTrack (body lengths / sec that defines a stop)
+    bl_speed_threshold : passed to analyzeTrack (body lengths / sec that defines a stop;
+                         'folder' = the stop speed saved in cruise_speed.txt, else 0.1)
     redo : what to do if this clip already has tracking data:
         'ask' (default), 'always' (track again), or 'skip'
     detection_scale : 'auto' (half size if the frame is at least 720 pixels high

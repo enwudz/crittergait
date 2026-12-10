@@ -393,8 +393,10 @@ def cruiseDefinition(folder='.'):
     if os.path.exists(path):
         import analyzeTrack
         speed = analyzeTrack.loadCruiseSpeed(folder)
+        stop = analyzeTrack.loadStopSpeed(folder)
         if speed is not None:
-            return 'Cruising: group definition, at least ' + str(speed) + ' body lengths/s (cruise_speed.txt)'
+            return ('Cruising: group definition, at least ' + str(speed) + ' body lengths/s, stop speed ' +
+                    str(stop if stop is not None else analyzeTrack.DEFAULT_STOP_SPEED) + ' (cruise_speed.txt)')
     return ('Cruising: standard definition (no stops, no turns). For the group definition, from the\n'
             'average speed of all the animals here: trackBatch step 5, then g')
 

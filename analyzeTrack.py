@@ -22,12 +22,16 @@ import math
 
 CRUISE_SPEED_FILE = 'cruise_speed.txt'  # group cruise speed for the clips in a folder (see groupCruiseSpeed)
 CRUISE_BOUT_SECONDS = 3                 # minimum duration of a cruise bout
+DEFAULT_STOP_SPEED = 0.1                # body lengths / sec; used when the folder has no saved stop speed
+STOP_FRACTION = 0.3                     # group stop speed = this fraction of the group's median walking speed
 
-def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='folder'):
+def main(movie_file, bl_speed_threshold='folder', all_cruise = False, cruise_speed='folder'):
     '''
     Analyze the tracked path of one clip: smoothing, speed, stops, turns, cruise bouts.
 
     bl_speed_threshold : body lengths / sec below which the animal is STOPPED
+        'folder'  = (default) the stop speed saved in cruise_speed.txt in the clip's folder
+                    (made by groupCruiseSpeed), else DEFAULT_STOP_SPEED (0.1)
     all_cruise : True = count the whole clip as cruising (e.g. for step tracking)
     cruise_speed : how 'cruising' is defined
         None      = standard: no stops and no turns, for at least 3 seconds
@@ -38,6 +42,8 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
     '''
     if cruise_speed == 'folder':
         cruise_speed = loadCruiseSpeed(os.path.dirname(movie_file) or '.')
+    if bl_speed_threshold == 'folder':
+        bl_speed_threshold = loadStopSpeed(os.path.dirname(movie_file) or '.') or DEFAULT_STOP_SPEED
 
     # tracking data is from autoTracker.py, and is in an excel file for each clip
     
@@ -354,6 +360,7 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
                   'cumulative bearings','bearings during cruising','bin duration',
                   'pixel threshold','tracking confidence','tracking confidence method',
                   'cruise definition', 'cruise speed threshold (bodylengths/sec)',
+                  'stop speed (bodylengths/sec)',
                   'motionless', 'tracking warning']
     vals = [scale, unit, median_area_pixels, median_area_scaled,
             median_length_pixels, median_length_scaled, manual_length,
@@ -367,6 +374,7 @@ def main(movie_file, bl_speed_threshold=0.1, all_cruise = False, cruise_speed='f
             cumulative_bearings, total_cruising_degrees, time_increment, 
             pixel_threshold, tracking_confidence, confidence_method,
             cruise_definition, cruise_speed if cruise_speed is not None else np.nan,
+            float(bl_speed_threshold),
             'yes' if motionless else 'no', tracking_warning]
     
     path_stats = zip(parameters, vals)
@@ -490,20 +498,35 @@ def windowSpeed(times, xcoords, ycoords, time_increment):
 
 #### group definition of cruising ############################################
 
-def loadCruiseSpeed(folder='.'):
-    ''' the group cruise speed (body lengths / sec) saved in cruise_speed.txt, or None '''
+def savedSpeeds(folder='.'):
+    '''
+    the speeds saved in cruise_speed.txt (body lengths / sec): {'cruise': ..., 'stop': ...}
+    lines 'cruise speed = 0.08' and 'stop speed = 0.03'; a bare number (files made before
+    Dec 2026) is the cruise speed, and those files have no stop speed
+    '''
+    speeds = {}
     path = os.path.join(folder, CRUISE_SPEED_FILE)
     if not os.path.exists(path):
-        return None
+        return speeds
     with open(path) as f:
         for line in f:
             line = line.strip()
-            if line and not line.startswith('#'):
-                try:
-                    return float(line.split('=')[-1])
-                except ValueError:
-                    pass
-    return None
+            if not line or line.startswith('#'):
+                continue
+            key = 'stop' if line.lower().startswith('stop') else 'cruise'
+            try:
+                speeds.setdefault(key, float(line.split('=')[-1]))
+            except ValueError:
+                pass
+    return speeds
+
+def loadCruiseSpeed(folder='.'):
+    ''' the group cruise speed (body lengths / sec) saved in cruise_speed.txt, or None '''
+    return savedSpeeds(folder).get('cruise')
+
+def loadStopSpeed(folder='.'):
+    ''' the group stop speed (body lengths / sec) saved in cruise_speed.txt, or None '''
+    return savedSpeeds(folder).get('stop')
 
 def individualID(movie_file):
     '''
@@ -540,6 +563,34 @@ def movingSpeeds(movie_file):
     total_bodylengths = np.sum(df['distance'].values) / body_length
     return speed[moving], len(speed), total_bodylengths
 
+def walkingSpeeds(movie_file, window=1.0, floor=0.02):
+    '''
+    from an analyzed clip: speeds (body lengths / sec) over 1 s windows along the smoothed path,
+    for the frames in which the animal moves at least floor (0.02 body lengths / sec, about
+    tracking noise). An individual's walking speed = the median of these over all its clips.
+    '''
+    excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
+    df = pd.read_excel(excel_file, sheet_name='pathtracking')
+    if gaitFunctions.isMotionless(df) or len(df) < 2:
+        return np.array([])
+    body_length = np.median(df['lengths'].values)
+    try:
+        saved = float(gaitFunctions.loadPathStats(movie_file).get('body length (pixels)', np.nan))
+        if np.isfinite(saved) and saved > 0:
+            body_length = saved
+    except Exception:
+        pass
+    t = df['times'].values.astype(float)
+    x = df['smoothed_x'].values.astype(float)
+    y = df['smoothed_y'].values.astype(float)
+    n = len(t)
+    last = max(0, np.searchsorted(t, t[-1] - window, side='right') - 1)
+    start = np.minimum(np.arange(n), last)  # windows near the end start earlier, so all are 1 s long
+    end = np.minimum(np.searchsorted(t, t[start] + window), n - 1)
+    speed = np.hypot(x[end] - x[start], y[end] - y[start]) / np.maximum(t[end] - t[start], 1e-9) / body_length
+    speed = speed[np.isfinite(speed)]
+    return speed[speed >= floor]
+
 def trackedClips(folder='.'):
     ''' movie files in this folder whose excel file has tracking data '''
     clips = []
@@ -552,86 +603,134 @@ def trackedClips(folder='.'):
             pass
     return clips
 
-def groupCruiseSpeed(movie_files, fraction=0.8, min_bodylengths=1.0, bl_speed_threshold=0.1, save=True):
+def groupCruiseSpeed(movie_files, fraction=0.8, min_bodylengths=1.0, bl_speed_threshold='relative',
+                     stop_fraction=STOP_FRACTION, save=True):
     '''
-    Define cruising from a GROUP of animals (e.g. all the clips in a folder):
+    Define stopping and cruising from a GROUP of animals (e.g. all the clips in a folder):
+    stopped  = below the group stop speed over 0.3 s
     cruising = at least 3 continuous seconds at or above 80% (fraction) of the average speed
-    shown by active individuals in the group, with no stops and no turns.
+               shown by active individuals in the group, with no stops and no turns.
 
-    1. analyze every clip the standard way (to find stops and speeds)
-    2. for each individual (clips of the same animal pooled): average speed in body lengths/sec
-       over the frames when it is not stopped, and the fraction of frames it is moving
-    3. active individuals = moved at least min_bodylengths (1 body length) in total, along the
+    bl_speed_threshold : the stop speed (body lengths / sec)
+        'relative' = (default) stop_fraction (0.3) x the group's median walking speed, so the stop
+                     speed scales with how fast the species walks (0.3 x 0.27 = 0.08 for H. exemplaris,
+                     0.3 x 0.09 = 0.03 for Pseudechiniscus). Before Dec 2026 it was a fixed 0.1,
+                     which is about the walking speed of slow species: most of their walking
+                     counted as stopped, and the cruise speed ended up above their walking speed.
+        a number   = a fixed stop speed
+
+    1. analyze every clip (to smooth the path); each individual's walking speed = median speed over
+       1 s windows in which it moves at least 0.02 body lengths / sec (clips of the same animal pooled)
+    2. active individuals = moved at least min_bodylengths (1 body length) in total, along the
        smoothed path, over their clips (so very slow animals still count)
-    4. group average = mean of the active individuals' average speeds
-       cruise speed = fraction (80%) of the group average
-    5. save it in cruise_speed.txt (later analyzeTrack runs in this folder use it), with
-       a table of individuals in group_cruise_speed.xlsx, then analyze every clip again with it
+    3. stop speed = stop_fraction x the median walking speed of the active individuals
+    4. analyze every clip the standard way with that stop speed; for each active individual, the
+       average speed over the frames when it is not stopped
+    5. group average = mean of those averages; cruise speed = fraction (80%) of the group average
+    6. save both in cruise_speed.txt (later analyzeTrack runs in this folder use them), with
+       a table of individuals in group_cruise_speed.xlsx, then analyze every clip again with them
 
     Returns the cruise speed (body lengths / sec), or None if no individual is active.
     '''
+    relative = isinstance(bl_speed_threshold, str)
+    first_stop = DEFAULT_STOP_SPEED if relative else bl_speed_threshold
     print('\n**** Group cruising: analyzing ' + str(len(movie_files)) + ' clips the standard way first ****')
     for movie_file in movie_files:
-        main(movie_file, bl_speed_threshold=bl_speed_threshold, cruise_speed=None)
+        main(movie_file, bl_speed_threshold=first_stop, cruise_speed=None)
 
     individuals = {}
     for movie_file in movie_files:
-        speeds, num_frames, bodylengths = movingSpeeds(movie_file)
-        ind = individuals.setdefault(individualID(movie_file), {'clips': [], 'speeds': [], 'frames': 0, 'bodylengths': 0})
-        ind['clips'].append(os.path.basename(movie_file))
-        ind['speeds'].extend(speeds)
-        ind['frames'] += num_frames
-        ind['bodylengths'] += bodylengths
+        ind = individuals.setdefault(individualID(movie_file), {'clips': [], 'walking': [], 'bodylengths': 0})
+        ind['clips'].append(movie_file)
+        ind['walking'].extend(walkingSpeeds(movie_file))
+        ind['bodylengths'] += movingSpeeds(movie_file)[2]
+    for ind in individuals.values():
+        ind['walking speed'] = float(np.median(ind['walking'])) if len(ind['walking']) else np.nan
+        ind['active'] = ind['bodylengths'] >= min_bodylengths and np.isfinite(ind['walking speed'])
+    active_walking = [ind['walking speed'] for ind in individuals.values() if ind['active']]
+    if len(active_walking) == 0:
+        print('\n==> No active individuals (moved at least ' + str(min_bodylengths) +
+              ' body length): cannot set a group cruise speed')
+        return None
+    group_walking = float(np.median(active_walking))
+    if relative:
+        stop_speed = round(stop_fraction * group_walking, 4)
+        print('\nGroup walking speed (median of ' + str(len(active_walking)) + ' active individuals) = ' +
+              str(round(group_walking, 4)) + ' body lengths/sec')
+        print('Stop speed = ' + str(stop_fraction) + ' x that = ' + str(stop_speed) + ' body lengths/sec')
+        print('\n**** Analyzing every clip again with that stop speed ****')
+        for movie_file in movie_files:
+            main(movie_file, bl_speed_threshold=stop_speed, cruise_speed=None)
+    else:
+        stop_speed = bl_speed_threshold
 
     rows = []
     for name, ind in sorted(individuals.items()):
-        moving_fraction = len(ind['speeds']) / max(ind['frames'], 1)
-        average = np.mean(ind['speeds']) if len(ind['speeds']) > 0 else 0
-        rows.append({'individual': name, 'clips': len(ind['clips']), 'frames': ind['frames'],
-                     '% of frames moving': round(100 * moving_fraction, 1),
+        speeds, frames = [], 0
+        for movie_file in ind['clips']:
+            moving, num_frames, _ = movingSpeeds(movie_file)
+            speeds.extend(moving)
+            frames += num_frames
+        average = np.mean(speeds) if len(speeds) > 0 else 0
+        rows.append({'individual': name, 'clips': len(ind['clips']), 'frames': frames,
+                     '% of frames moving': round(100 * len(speeds) / max(frames, 1), 1),
                      'distance moved (bodylengths)': round(ind['bodylengths'], 2),
+                     'walking speed (bodylengths/sec)': round(ind['walking speed'], 4) if np.isfinite(ind['walking speed']) else np.nan,
                      'average speed while moving (bodylengths/sec)': round(average, 4),
-                     'active': ind['bodylengths'] >= min_bodylengths and len(ind['speeds']) > 0,
-                     'clip names': ', '.join(ind['clips'])})
+                     'active': ind['active'] and len(speeds) > 0,
+                     'clip names': ', '.join(os.path.basename(c) for c in ind['clips'])})
     table = pd.DataFrame(rows)
     active = table[table['active']]
     if len(active) == 0:
-        print('\n==> No active individuals (moved at least ' + str(min_bodylengths) +
-              ' body length): cannot set a group cruise speed')
+        print('\n==> No active individuals moving above the stop speed: cannot set a group cruise speed')
         return None
     group_average = active['average speed while moving (bodylengths/sec)'].mean()
     cruise_speed = round(fraction * group_average, 4)
 
     print('\n**** Group cruising ****')
-    print(table[['individual', 'clips', 'distance moved (bodylengths)', '% of frames moving',
-                 'average speed while moving (bodylengths/sec)', 'active']].to_string(index=False))
-    print('\n' + str(len(active)) + ' of ' + str(len(table)) + ' individuals active; average speed ' +
+    print(table[['individual', 'clips', 'distance moved (bodylengths)', 'walking speed (bodylengths/sec)',
+                 '% of frames moving', 'average speed while moving (bodylengths/sec)', 'active']].to_string(index=False))
+    print('\n' + str(len(active)) + ' of ' + str(len(table)) + ' individuals active; average speed while moving ' +
           str(round(group_average, 4)) + ' body lengths/sec')
-    print('Cruise speed = ' + str(int(100 * fraction)) + '% of that = ' + str(cruise_speed) + ' body lengths/sec')
+    print('Stop speed = ' + str(stop_speed) + ' body lengths/sec' +
+          (' (' + str(stop_fraction) + ' x the group walking speed)' if relative else ' (fixed)'))
+    print('Cruise speed = ' + str(int(100 * fraction)) + '% of the average speed while moving = ' +
+          str(cruise_speed) + ' body lengths/sec')
 
     if save:
         folder = os.path.dirname(movie_files[0]) or '.'
         with open(os.path.join(folder, CRUISE_SPEED_FILE), 'w') as f:
-            f.write('# group cruise speed (body lengths / sec), made by analyzeTrack.groupCruiseSpeed\n')
-            f.write('# ' + str(int(100 * fraction)) + '% of the average speed while moving of ' + str(len(active)) +
-                    ' active individuals (moved at least ' + str(min_bodylengths) + ' body length), ' +
+            f.write('# group stop and cruise speeds (body lengths / sec), made by analyzeTrack.groupCruiseSpeed, ' +
                     time.strftime('%Y-%m-%d') + '\n')
-            f.write('# delete this file to go back to the standard definition of cruising\n')
-            f.write(str(cruise_speed) + '\n')
+            if relative:
+                f.write('# stop speed = ' + str(stop_fraction) + ' x the median walking speed (' + str(round(group_walking, 4)) +
+                        ') of ' + str(len(active_walking)) + ' active individuals (moved at least ' + str(min_bodylengths) +
+                        ' body length)\n')
+            else:
+                f.write('# stop speed: fixed\n')
+            f.write('# cruise speed = ' + str(int(100 * fraction)) + '% of the average speed while moving (not stopped) of ' +
+                    str(len(active)) + ' active individuals\n')
+            f.write('# delete this file to go back to the standard definitions (stop speed ' + str(DEFAULT_STOP_SPEED) +
+                    ', no cruise speed)\n')
+            f.write('stop speed = ' + str(stop_speed) + '\n')
+            f.write('cruise speed = ' + str(cruise_speed) + '\n')
         summary = pd.DataFrame({'parameter': ['individuals', 'active individuals', 'active = moved at least (bodylengths)',
+                                              'group walking speed (bodylengths/sec)', 'stop speed definition',
+                                              'stop speed (bodylengths/sec)',
                                               'group average speed while moving (bodylengths/sec)', 'fraction of group average',
-                                              'cruise speed (bodylengths/sec)', 'minimum cruise bout (sec)',
-                                              'stop speed (bodylengths/sec)', 'date'],
-                                'value': [len(table), len(active), min_bodylengths, round(group_average, 4), fraction,
-                                          cruise_speed, CRUISE_BOUT_SECONDS, bl_speed_threshold, time.strftime('%Y-%m-%d')]})
+                                              'cruise speed (bodylengths/sec)', 'minimum cruise bout (sec)', 'date'],
+                                'value': [len(table), len(active), min_bodylengths, round(group_walking, 4),
+                                          (str(stop_fraction) + ' x group walking speed') if relative else 'fixed',
+                                          stop_speed, round(group_average, 4), fraction,
+                                          cruise_speed, CRUISE_BOUT_SECONDS, time.strftime('%Y-%m-%d')]})
         with pd.ExcelWriter(os.path.join(folder, 'group_cruise_speed.xlsx')) as writer:
             summary.to_excel(writer, index=False, sheet_name='summary')
             table.to_excel(writer, index=False, sheet_name='individuals')
         print('... saved ' + CRUISE_SPEED_FILE + ' and group_cruise_speed.xlsx')
 
-    print('\n**** Analyzing every clip again with the group cruise speed ****')
+    print('\n**** Analyzing every clip again with the group stop and cruise speeds ****')
     for movie_file in movie_files:
-        main(movie_file, bl_speed_threshold=bl_speed_threshold, cruise_speed=cruise_speed)
+        main(movie_file, bl_speed_threshold=stop_speed, cruise_speed=cruise_speed)
     return cruise_speed
 
 def getExplore(explore_increment, frametimes, smoothedx, smoothedy, cumulative_distance):
