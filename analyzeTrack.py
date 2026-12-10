@@ -712,8 +712,9 @@ def groupCruiseSpeed(movie_files, fraction=0.8, min_bodylengths=1.0, bl_speed_th
                     str(len(active)) + ' active individuals\n')
             f.write('# delete this file to go back to the standard definitions (stop speed ' + str(DEFAULT_STOP_SPEED) +
                     ', no cruise speed)\n')
-            f.write('stop speed = ' + str(stop_speed) + '\n')
+            # cruise speed first: code from before Dec 2026 reads the first value as the cruise speed
             f.write('cruise speed = ' + str(cruise_speed) + '\n')
+            f.write('stop speed = ' + str(stop_speed) + '\n')
         summary = pd.DataFrame({'parameter': ['individuals', 'active individuals', 'active = moved at least (bodylengths)',
                                               'group walking speed (bodylengths/sec)', 'stop speed definition',
                                               'stop speed (bodylengths/sec)',
