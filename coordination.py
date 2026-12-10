@@ -959,6 +959,138 @@ def getCoordinatedLeg(special_leg, num_legs):
     # print('coordinated leg is ' + coordinated_leg) testing
     return coordinated_leg
 
+#### rear pair (special legs), version 2 ####
+# Additions (Dec 2026); the functions above are unchanged. Differences from specialLegs():
+#   - each left-leg cycle is used once (left leg = reference), instead of L->R and R->L,
+#     which count nearly every cycle twice
+#   - cycles in which the other leg swings 0 or 2+ times are kept and counted as 1:1
+#     failures (getOffsets drops the 0 case and keeps only the first of 2+)
+#   - cycles longer than max_gap_factor x the median cycle (pauses) are skipped, and so are
+#     cycles where the other leg is not tracked before and after (clip edges)
+#   - duty factor on the heat map is the mean of the two legs in that cycle
+#   - consistency is PPC of the unfolded offset (0 for unrelated legs, whatever the number
+#     of cycles; failures count as zero vectors), not the share of points near the peak,
+#     whose chance level is about 0.4 and which falls as duty factor varies
+#   - the offset x duty plane is tied to the Anderson et al. 2024 stand / step / hop
+#     categories: for legs with swing lengths 1-dL and 1-dR and offset phi, the time
+#     both swing (hop) and both stand follows from the geometry (pairStateFractions)
+
+def pairCycles(ref_ups, ref_downs, other_ups, other_downs, max_gap_factor=2.0):
+    '''
+    One row per cycle of the reference leg (swing onset to swing onset):
+      t0, cycle, n_other (swing onsets of the other leg in the cycle), phi (its phase if
+      exactly one, else nan), duty_ref, duty_other (cycle of the other leg starting at that
+      swing onset, if complete), duty_pair (mean of the two)
+    '''
+    ref_ups, other_ups = np.sort(np.asarray(ref_ups, float)), np.sort(np.asarray(other_ups, float))
+    ref_downs, other_downs = np.sort(np.asarray(ref_downs, float)), np.sort(np.asarray(other_downs, float))
+    rows = []
+    if len(ref_ups) < 2 or len(other_ups) < 2:
+        return pd.DataFrame(columns=['t0', 'cycle', 'n_other', 'phi', 'duty_ref', 'duty_other', 'duty_pair'])
+    gap = max_gap_factor * np.median(np.diff(ref_ups))
+
+    def duty(ups, downs, t0, t1):
+        d = downs[(downs > t0) & (downs < t1)]
+        return (t1 - d[0]) / (t1 - t0) if len(d) == 1 else np.nan
+
+    for t0, t1 in zip(ref_ups[:-1], ref_ups[1:]):
+        if t1 - t0 > gap or t0 < other_ups[0] or t1 > other_ups[-1]:
+            continue
+        inside = other_ups[(other_ups >= t0) & (other_ups < t1)]
+        phi = (inside[0] - t0) / (t1 - t0) if len(inside) == 1 else np.nan
+        d_ref = duty(ref_ups, ref_downs, t0, t1)
+        d_oth = np.nan
+        if len(inside) == 1:
+            nxt = other_ups[other_ups > inside[0]]
+            if len(nxt) and nxt[0] - inside[0] <= gap:
+                d_oth = duty(other_ups, other_downs, inside[0], nxt[0])
+        rows.append((t0, t1 - t0, len(inside), phi, d_ref, d_oth, np.nanmean([d_ref, d_oth]) if np.isfinite([d_ref, d_oth]).any() else np.nan))
+    return pd.DataFrame(rows, columns=['t0', 'cycle', 'n_other', 'phi', 'duty_ref', 'duty_other', 'duty_pair'], dtype=float)
+
+def pairStateFractions(phi, duty_ref, duty_other, n=400):
+    '''
+    Fractions of one cycle with both legs down (stand), one swinging (step) and both
+    swinging (hop), for a reference leg that swings from 0 to 1-duty_ref and another leg
+    that swings from phi to phi+1-duty_other (mod 1). Works on arrays.
+    '''
+    phi, dr, do = np.broadcast_arrays(np.asarray(phi, float), np.asarray(duty_ref, float), np.asarray(duty_other, float))
+    t = (np.arange(n) + 0.5) / n
+    sw_r = t[None, :] < (1 - dr.ravel()[:, None])
+    sw_o = ((t[None, :] - phi.ravel()[:, None]) % 1) < (1 - do.ravel()[:, None])
+    hop, stand = (sw_r & sw_o).mean(1), (~sw_r & ~sw_o).mean(1)
+    bad = ~np.isfinite(phi.ravel() + dr.ravel() + do.ravel())
+    hop[bad], stand[bad] = np.nan, np.nan
+    return stand.reshape(phi.shape), (1 - hop - stand).reshape(phi.shape), hop.reshape(phi.shape)
+
+def pairPPC(phi):
+    ''' pairwise phase consistency (Vinck et al. 2010); nan phases (1:1 failures) count as zero vectors '''
+    phi = np.asarray(phi, float)
+    n = len(phi)
+    if n < 2:
+        return np.nan
+    z = np.where(np.isfinite(phi), np.exp(2j * np.pi * np.nan_to_num(phi)), 0)
+    return (np.abs(z.sum()) ** 2 - np.sum(np.abs(z) ** 2)) / (n * (n - 1))
+
+def rearPairSummary(cycles, near=0.125):
+    '''
+    Summary of pairCycles() rows (one animal, or one clip): consistency (PPC), circular mean
+    offset, folded median, share near antiphase / in-phase, 1:1 failures, median pair duty, and
+    the stand / step / hop fractions the offsets and duties predict.
+    '''
+    c = cycles.astype({k: float for k in ('cycle', 'phi', 'duty_ref', 'duty_other', 'duty_pair') if k in cycles})
+    out = {'n_cycles': len(c)}
+    if len(c) == 0:
+        return out
+    ok = c.dropna(subset=['phi'])
+    fold = foldContra(ok['phi'].values)
+    z = np.exp(2j * np.pi * ok['phi'].values)
+    out['lock_fail'] = 1 - len(ok) / len(c)
+    out['ppc'] = pairPPC(c['phi'].values)
+    out['offset_mean'] = (np.angle(z.mean()) / (2 * np.pi)) % 1 if len(ok) else np.nan
+    out['offset_fold_median'] = np.median(fold) if len(ok) else np.nan
+    out['near_antiphase'] = np.mean(fold >= 0.5 - near) if len(ok) else np.nan
+    out['near_inphase'] = np.mean(fold <= near) if len(ok) else np.nan
+    out['duty_pair'] = np.nanmedian(c['duty_pair']) if c['duty_pair'].notna().any() else np.nan
+    full = ok.dropna(subset=['duty_ref', 'duty_other'])
+    if len(full):
+        st, sp, hp = pairStateFractions(full['phi'].values, full['duty_ref'].values, full['duty_other'].values)
+        w = full['cycle'].values
+        out['pred_stand'], out['pred_step'], out['pred_hop'] = [np.sum(x * w) / np.sum(w) for x in (st, sp, hp)]
+    return out
+
+def drawRearPairHeatmap(ax, phi, duty, weights=None, bins=(10, 12), duty_range=(0.2, 0.8),
+                        cmap='Greys', boundaries=True, vmax=None):
+    '''
+    Heat map of folded contralateral offset (x, 0-1/2, folded at exactly 1/2) against pair duty
+    factor (y), as a normalised 2D histogram (sums to 1; pass per-animal weights so that
+    animals count equally). With boundaries=True, the two lines that bound the Anderson et
+    al. 2024 categories are drawn, for two legs with the same duty factor d and folded
+    offset phi:
+      d > 1/2: some stand in every cycle; hop only where phi < 1 - d (left of the blue line)
+      d < 1/2: some hop in every cycle; stand only where phi < d (left of the orange line)
+    Both lines meet at (1/2, 1/2), the only point with pure stepping.
+    '''
+    x = foldContra(phi)
+    H, xe, ye = np.histogram2d(x, duty, bins=bins, range=[[0, 0.5], list(duty_range)], weights=weights)
+    H = H / H.sum() if H.sum() > 0 else H
+    ax.pcolormesh(xe, ye, H.T, cmap=cmap, vmin=0, vmax=vmax, shading='flat')
+    if boundaries:
+        hi = np.linspace(0.5, max(duty_range[1], 0.5), 50)     # d > 1/2: hop boundary
+        lo = np.linspace(min(duty_range[0], 0.5), 0.5, 50)     # d < 1/2: stand boundary
+        ax.plot(1 - hi, hi, color='#257de0', lw=1.5)
+        ax.plot(lo, lo, color='#f47230', lw=1.5)
+        ax.axhline(0.5, color='#999999', lw=0.6, ls=':')
+        kw = dict(fontsize=8, ha='center', va='center')
+        ax.text(0.39, duty_range[1] - 0.04, 'stand + step\nno hop', color='#191919', **kw)
+        ax.text(0.10, duty_range[1] - 0.04, 'stand + hop', color='#191919', **kw)
+        ax.text(0.39, duty_range[0] + 0.05, 'hop + step\nno stand', color='#191919', **kw)
+        ax.text(0.10, duty_range[0] + 0.05, 'hop + stand', color='#191919', **kw)
+    ax.set_xlim(0, 0.5)
+    ax.set_ylim(*duty_range)
+    ax.set_xlabel('Contralateral offset (folded)')
+    ax.set_ylabel('Duty factor (mean of the pair)')
+    return H, xe, ye
+
 if __name__== "__main__":
 
     ##### When run on its own, gets the dataframe and species from a movie clip
