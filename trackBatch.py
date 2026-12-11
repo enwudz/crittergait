@@ -111,8 +111,8 @@ def getMovies():
 # the sections of the menu
 DIVIDE = '1   DIVIDE ORIGINAL VIDEOS INTO CLIPS'
 MOTION = '2a  TRACK MOTION IN THE CLIPS'
-STEPPING = '2b  TRACK STEPS IN CRUISE BOUTS (' + str(cruiseSummaries.MIN_SECONDS) + '-' + \
-           str(cruiseSummaries.MAX_SECONDS) + ' s per animal)'
+STEPPING = '2b  TRACK STEPS IN CRUISE BOUTS (' + str(cruiseSummaries.MIN_STRIDES) + '-' + \
+           str(cruiseSummaries.MAX_STRIDES) + ' strides per animal)'
 
 # each step: menu key, script, short label, what it does, section,
 #   which files it works on, status that means 'done', status needed first
@@ -441,20 +441,29 @@ def runStep(step):
 
 def choosePlan():
     '''
-    choose the cruise bouts to track steps in, so each animal gets MIN_SECONDS -
-    MAX_SECONDS of step tracking (cruiseSummaries), and save the plan
+    choose the cruise bouts to track steps in, so each animal gets MIN_STRIDES -
+    MAX_STRIDES strides of step tracking (cruiseSummaries), and save the plan.
+    Strides become seconds with the group stride period (cruiseSummaries.stridePeriod).
+    Type e.g. 18-35 s to give seconds instead.
     '''
     print('\nchoose bouts: for each animal, cruise bouts with step tracking already count first;')
     print('then the bouts closest to the animal\'s average speed while moving are added, up to the maximum')
     print('(a bout too long to fit gives just the part closest to that speed).')
-    entry = input('Seconds of step tracking per animal, min-max [' + str(cruiseSummaries.MIN_SECONDS) + '-' +
-                  str(cruiseSummaries.MAX_SECONDS) + ']: ').strip()
-    low, high = cruiseSummaries.MIN_SECONDS, cruiseSummaries.MAX_SECONDS
+    entry = input('Strides of step tracking per animal, min-max [' + str(cruiseSummaries.MIN_STRIDES) + '-' +
+                  str(cruiseSummaries.MAX_STRIDES) + '] (add s for seconds): ').strip()
+    low, high = cruiseSummaries.MIN_STRIDES, cruiseSummaries.MAX_STRIDES
+    seconds = entry.lower().rstrip().endswith('s')
     if entry:
         try:
-            low, high = sorted(float(x) for x in entry.replace(' ', '').split('-'))
+            low, high = sorted(float(x) for x in entry.lower().rstrip('s ').replace(' ', '').split('-'))
         except ValueError:
             print('==> "' + entry + '" is not min-max: using ' + str(low) + '-' + str(high))
+            seconds = False
+    if not seconds:
+        strides = (low, high)
+        low, high, period, how = cruiseSummaries.strideSeconds(low, high, clips())
+        print(cruiseSummaries.strideText(strides[0], strides[1], period, how))
+        print('... so ' + str(low) + '-' + str(high) + ' s per animal')
     plan = cruiseSummaries.makePlan(clips(), low, high)
     cruiseSummaries.printPlan(plan, low, high)
     if len(plan) == 0:
