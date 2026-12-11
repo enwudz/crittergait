@@ -15,15 +15,14 @@ both down, as far as possible from a lift-off or touch-down), when they are usua
 stretched out and easy to see. n / p go to the next / previous such frame; arrow keys
 move one frame.
 
-Click, in this order (the banner says which is next):
-    1  left rear leg (L4): where it joins the body (base)
-    2  left rear leg: tip (end of the claws)
-    3  right rear leg (R4): base
-    4  right rear leg: tip
-    5  the rear end of the body, on the midline
+In this order (the banner says which is next):
+    1  left rear leg (L4): click where it joins the body (base) and drag to the tip of
+       the leg (where the claws start, not the ends of the claws), then let go
+    2  right rear leg (R4): the same
+    3  click the rear end of the body, on the midline
 
 keys:
-    x  undo the last click           m  this point cannot be seen: skip it
+    r  redo the last leg (or point)   m  this leg / point cannot be seen: skip it
     n / p   next / previous frame with both rear legs in stance
     right / left arrow   next / previous frame       z  zoom
     Return or space   save, and go to the next clip
@@ -54,11 +53,12 @@ import gaitFunctions
 from frameStepper import loadSheet, loadFootData, viewGeometry, rotationMatrix, OUTSIDE
 from windowTools import windowSpace, placeWindow, uiScale, wrapText
 
-POINTS = [('L4 base', 'LEFT rear leg (L4): click where it joins the body'),
-          ('L4 tip', 'LEFT rear leg (L4): click the TIP (end of the claws)'),
-          ('R4 base', 'RIGHT rear leg (R4): click where it joins the body'),
-          ('R4 tip', 'RIGHT rear leg (R4): click the TIP (end of the claws)'),
-          ('rear end', 'REAR END of the body, on the midline')]
+POINTS = [('L4 base', 'LEFT rear leg (L4): drag from where it joins the body to its tip (not the claws)'),
+          ('L4 tip', ''),
+          ('R4 base', 'RIGHT rear leg (R4): drag from where it joins the body to its tip (not the claws)'),
+          ('R4 tip', ''),
+          ('rear end', 'click the REAR END of the body, on the midline')]
+STEPS = [('L4 base', 'L4 tip'), ('R4 base', 'R4 tip'), ('rear end',)]  # what one drag / click sets
 COLORS = [(0, 140, 255), (0, 140, 255), (200, 90, 0), (200, 90, 0), (40, 150, 40)]  # blue, green, red
 ZOOMS = [0.5, 0.35, 0.8]      # height of the view, in body lengths
 SEPARATION = 0.5             # seconds between the frames n / p offer
@@ -174,6 +174,7 @@ class LegMeasurer:
         self.width = max(700, int(min(space_width, space_height * 1.2)))
         self.banner_height = 150
         self.picture_height = max(400, space_height - self.banner_height)
+        self.dragging = None    # [start, end] of a drag in view pixels
         self.frame = None
         self.frame_k = None
         self.matrix = None
@@ -183,6 +184,25 @@ class LegMeasurer:
             if name not in self.clicks:
                 return name, text
         return None, None
+
+    def stepNumber(self):
+        return sum(all(n in self.clicks for n in step) for step in STEPS) + 1
+
+    def redo(self):
+        ''' r: take back the last leg (base and tip) or point '''
+        for step in reversed(STEPS):
+            if any(n in self.clicks for n in step):
+                for n in step:
+                    self.clicks.pop(n, None)
+                return
+
+    def skipPoint(self):
+        ''' m: the next leg (base and tip) or point cannot be seen '''
+        for step in STEPS:
+            if not all(n in self.clicks for n in step):
+                for n in step:
+                    self.clicks[n] = (np.nan, np.nan)
+                return
 
     def view(self):
         if self.frame_k != self.position:
@@ -210,6 +230,13 @@ class LegMeasurer:
         for leg, i in [('L4', 0), ('R4', 2)]:
             if leg + ' base' in shown and leg + ' tip' in shown:
                 cv2.line(picture, shown[leg + ' base'], shown[leg + ' tip'], COLORS[i], 2 * k, cv2.LINE_AA)
+        if self.dragging is not None:  # the leg being drawn
+            name = self.nextPoint()[0]
+            color = COLORS[[n for n, _ in POINTS].index(name)] if name else DARK
+            start, end = [tuple(int(v) for v in p) for p in self.dragging]
+            cv2.circle(picture, start, 5 * k, color, -1, cv2.LINE_AA)
+            cv2.line(picture, start, end, color, 2 * k, cv2.LINE_AA)
+            cv2.circle(picture, end, 5 * k, color, -1, cv2.LINE_AA)
 
     def toMovie(self, x, y):
         inverse = cv2.invertAffineTransform(self.matrix)
@@ -221,26 +248,40 @@ class LegMeasurer:
         k = self.ui
         banner = np.full((int(self.banner_height * k), w, 3), 255, np.uint8)
         name, text = self.nextPoint()
-        title = ('{}: {}'.format(len(self.clicks) + 1, text) if name else
-                 'all points done: Return / space = save and next clip   (x = undo)')
-        cv2.putText(banner, title, (int(14 * k), int(44 * k)), FONT, 1.0 * k, COLORS[len(self.clicks)] if name else DARK,
+        title = ('{}: {}'.format(self.stepNumber(), text) if name else
+                 'all done: Return / space = save and next clip   (r = redo the last one)')
+        color = COLORS[[n for n, _ in POINTS].index(name)] if name else DARK
+        cv2.putText(banner, title, (int(14 * k), int(44 * k)), FONT, 0.9 * k, color,
                     max(1, int(2 * k)), cv2.LINE_AA)
         info = 'frame {}  {:.2f} s   ({} of {} frames with both rear legs in stance)'.format(
             self.position + 1, self.times[self.position], self.candidate_index + 1, len(self.candidates))
-        keys = 'x undo   m cannot see it   n / p other frame   arrows 1 frame   z zoom   k skip clip   q quit'
+        keys = 'r redo   m cannot see it   n / p other frame   arrows 1 frame   z zoom   k skip clip   q quit'
         for i, line in enumerate([info, keys]):
             cv2.putText(banner, line, (int(14 * k), int((90 + 34 * i) * k)), FONT, 0.7 * k, DARK, max(1, int(2 * k)),
                         cv2.LINE_AA)
         cv2.imshow(self.window, np.vstack([banner, picture]))
 
     def onMouse(self, event, x, y, flags, param):
-        if event != cv2.EVENT_LBUTTONDOWN:
-            return
         y = y - int(self.banner_height * self.ui)
         name, _ = self.nextPoint()
-        if y < 0 or name is None:
+        if name is None:
             return
-        self.clicks[name] = self.toMovie(x, y)
+        if name == 'rear end':  # a click
+            if event == cv2.EVENT_LBUTTONDOWN and y >= 0:
+                self.clicks[name] = self.toMovie(x, y)
+            return
+        # a leg: drag from its base to its tip
+        leg = name.split()[0]
+        if event == cv2.EVENT_LBUTTONDOWN and y >= 0:
+            self.dragging = [(x, y), (x, y)]
+        elif event == cv2.EVENT_MOUSEMOVE and self.dragging is not None:
+            self.dragging[1] = (x, max(y, 0))
+        elif event == cv2.EVENT_LBUTTONUP and self.dragging is not None:
+            (x0, y0), (x1, y1) = self.dragging[0], (x, max(y, 0))
+            self.dragging = None
+            if np.hypot(x1 - x0, y1 - y0) >= 4:  # a click without a drag does nothing
+                self.clicks[leg + ' base'] = self.toMovie(x0, y0)
+                self.clicks[leg + ' tip'] = self.toMovie(x1, y1)
 
     def goTo(self, k):
         self.position = int(np.clip(k, 0, len(self.times) - 1))
@@ -259,11 +300,13 @@ class LegMeasurer:
             if char in ['\r', '\n', ' '] and self.nextPoint()[0] is None:
                 result = 'save'
                 break
-            if char == 'x' and self.clicks:
-                self.clicks.pop([n for n, _ in POINTS if n in self.clicks][-1])
+            if char in ['r', 'x']:
+                self.dragging = None
+                self.redo()
             elif char == 'm' and self.nextPoint()[0]:
-                self.clicks[self.nextPoint()[0]] = (np.nan, np.nan)
+                self.skipPoint()
             elif char in ['n', 'p'] and self.candidates:
+                self.dragging = None
                 self.candidate_index = (self.candidate_index + (1 if char == 'n' else -1)) % len(self.candidates)
                 self.goTo(self.candidates[self.candidate_index])
             elif key in ARROWS['right']:
