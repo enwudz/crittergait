@@ -196,7 +196,7 @@ def loadPathStats(excel_file):
 
 def savePathStats(excel_file, path_stats):
     df = pd.DataFrame({'path parameter': list(path_stats.keys()), 'value': list(path_stats.values())})
-    with pd.ExcelWriter(excel_file, if_sheet_exists='replace', engine='openpyxl', mode='a') as writer:
+    with gaitFunctions.excelWriter(excel_file, if_sheet_exists='replace', engine='openpyxl', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name='path_stats')
 
 def saveMeasuredFrame(clip_name, frame, length_line, width_line, center, box_size):

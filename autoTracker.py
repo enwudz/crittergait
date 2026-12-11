@@ -191,7 +191,7 @@ def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
                        'head_x': track_df['head_x'], 'head_y': track_df['head_y'],
                        'head_from': track_df['head_from']})
     print('Saving tracking data for ' + movie_file)
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name='pathtracking')
 
     # analyze the path right away (speed, stops, turns, cruise bouts)
@@ -254,7 +254,7 @@ def recordMotionless(movie_file, excel_filename, times, expected_length=None, ex
                        'head_x': [center[0]] * n, 'head_y': [center[1]] * n,
                        'head_from': ['unknown'] * n})
     print('Saving a still track (motionless animal) for ' + movie_file)
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name='pathtracking')
     return df
 

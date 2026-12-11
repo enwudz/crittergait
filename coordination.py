@@ -1120,5 +1120,5 @@ if __name__== "__main__":
 
     ### add coordination data to excel file ... 
     print('Adding coordination data to ' + excel_filename + '\n')
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
             coord_df.to_excel(writer, index=False, sheet_name='coordination')

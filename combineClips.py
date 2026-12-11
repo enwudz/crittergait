@@ -411,7 +411,7 @@ def main(saveExcel=True):
 
     if saveExcel:
         out_file = os.path.basename(os.getcwd()) + '_combined.xlsx'
-        with pd.ExcelWriter(out_file, engine='openpyxl') as writer:
+        with gaitFunctions.excelWriter(out_file, engine='openpyxl') as writer:
             for sheet, df in [('path_summaries', path_summaries), ('step_timing', step_timing),
                               ('step_summaries', step_summaries), ('gait_summaries', gait_summaries),
                               ('gait_speeds', gait_speeds), ('coordination', coordination)]:

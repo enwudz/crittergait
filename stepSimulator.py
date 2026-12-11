@@ -406,7 +406,7 @@ def makeExcelFromSimulatedSteps(fname, critter, up_down_times, frame_times):
     vals = [info[x] for x in print_order if x in print_order]
     d = {'Parameter':print_order,'Value':vals}
     df = pd.DataFrame(d)
-    with pd.ExcelWriter(excel_filename) as writer:
+    with gaitFunctions.excelWriter(excel_filename) as writer:
         df.to_excel(writer, index=False, sheet_name='identity')
             
     # make pathtracking tab
@@ -420,7 +420,7 @@ def makeExcelFromSimulatedSteps(fname, critter, up_down_times, frame_times):
     pathtracking['widths'] = fakenumbers
     pathtracking['tracking_uncertainty_25'] = np.array(['FALSE'] * len(frame_times))
     path_df = pd.DataFrame(pathtracking)
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
         path_df.to_excel(writer, index=False, sheet_name='pathtracking')   
     
     # make path_stats tab
@@ -431,7 +431,7 @@ def makeExcelFromSimulatedSteps(fname, critter, up_down_times, frame_times):
     steps = upDownTimesToSteps(up_down_times, critter)
     steps_df = pd.DataFrame(steps)
     
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
         steps_df.to_excel(writer, index=False, sheet_name='steptracking')  
     
     # run analyzeSteps to make remaining tabs

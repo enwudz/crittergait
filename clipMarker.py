@@ -261,7 +261,7 @@ def saveClipTimes(movie_file, clips, fps):
     clips = sorted(clips)
     df = pd.DataFrame({'Clip Starts': [frameToTime(s, fps) for s, e in clips],
                        'Clip Ends': [frameToTime(e, fps) for s, e in clips]})
-    with pd.ExcelWriter(os.path.join('original_videos', excel_name), engine='openpyxl',
+    with gaitFunctions.excelWriter(os.path.join('original_videos', excel_name), engine='openpyxl',
                         mode='a', if_sheet_exists='replace') as writer:
         df.to_excel(writer, index=False, sheet_name='clip times')
     print('Saved ' + str(len(clips)) + ' clip times in original_videos/' + excel_name)

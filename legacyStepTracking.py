@@ -56,7 +56,7 @@ def main(movie_file, retrack = True):
             
         # retracking finished ... save legacy step data
         if old_tracking:
-            with pd.ExcelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+            with gaitFunctions.excelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
                 legacy_step_df.to_excel(writer, index=False, sheet_name='stepALLtracking')
         
             # Make new sheets for bout step data
@@ -93,7 +93,7 @@ def main(movie_file, retrack = True):
                         bout_step_times.append(' '.join([str(x) for x in before_end]))
                         
                     bout_df = pd.DataFrame({'leg_state':legacy_leg_states, 'times':bout_step_times})
-                    with pd.ExcelWriter(excel_file, if_sheet_exists='replace', engine='openpyxl', mode='a') as writer:
+                    with gaitFunctions.excelWriter(excel_file, if_sheet_exists='replace', engine='openpyxl', mode='a') as writer:
                         bout_df.to_excel(writer, index=False, sheet_name=steptracking_sheetname)
         
     # analyze steps

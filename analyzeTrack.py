@@ -230,7 +230,7 @@ def main(movie_file, bl_speed_threshold='folder', all_cruise = False, cruise_spe
         if col not in d.keys():
             d[col] = tracked_data[col].values
     df = pd.DataFrame(d)
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
         df.to_excel(writer, index=False, sheet_name='pathtracking')
     
     ### add SUMMARY values for path tracking to 'path_stats' tab
@@ -380,7 +380,7 @@ def main(movie_file, bl_speed_threshold='folder', all_cruise = False, cruise_spe
     path_stats = zip(parameters, vals)
     df2 = pd.DataFrame(path_stats)
     df2.columns = ['path parameter', 'value']
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
         df2.to_excel(writer, index=False, sheet_name='path_stats')
             
     return df, df2
@@ -724,7 +724,7 @@ def groupCruiseSpeed(movie_files, fraction=0.8, min_bodylengths=1.0, bl_speed_th
                                           (str(stop_fraction) + ' x group walking speed') if relative else 'fixed',
                                           stop_speed, round(group_average, 4), fraction,
                                           cruise_speed, CRUISE_BOUT_SECONDS, time.strftime('%Y-%m-%d')]})
-        with pd.ExcelWriter(os.path.join(folder, 'group_cruise_speed.xlsx')) as writer:
+        with gaitFunctions.excelWriter(os.path.join(folder, 'group_cruise_speed.xlsx')) as writer:
             summary.to_excel(writer, index=False, sheet_name='summary')
             table.to_excel(writer, index=False, sheet_name='individuals')
         print('... saved ' + CRUISE_SPEED_FILE + ' and group_cruise_speed.xlsx')

@@ -492,7 +492,7 @@ def hasTracking(excel_file):
         return False
 
 def writePathtracking(excel_file, df):
-    with pd.ExcelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+    with gaitFunctions.excelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name='pathtracking')
 
 #### saving clicks as you go ##################################################

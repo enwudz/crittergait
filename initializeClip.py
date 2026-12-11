@@ -50,7 +50,7 @@ def main(movie_file, printme = True):
 
         print('... making an excel file: ' + excel_filename)
         df = pd.DataFrame([info])
-        with pd.ExcelWriter(excel_filename) as writer:
+        with gaitFunctions.excelWriter(excel_filename) as writer:
             df.to_excel(writer, index=False, sheet_name='identity')
         needFrames = True
     
@@ -98,7 +98,7 @@ def make_identity_sheet(excel_filename, info):
     vals = [info[x] for x in print_order if x in print_order]
     d = {'Parameter':print_order,'Value':vals}
     df = pd.DataFrame(d)
-    with pd.ExcelWriter(excel_filename, if_sheet_exists='replace', engine='openpyxl', mode='a') as writer:
+    with gaitFunctions.excelWriter(excel_filename, if_sheet_exists='replace', engine='openpyxl', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name='identity')
 
 def guessTreatment(s):

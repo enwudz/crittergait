@@ -30,6 +30,63 @@ import matplotlib.path as mpath
 import seaborn as sns
 import plotStyles
 
+
+#### saving Excel files safely in cloud folders (OneDrive, Dropbox, iCloud) ###############
+
+import contextlib
+import shutil
+import tempfile
+import time as _time
+
+def _moveIntoPlace(local_file, destination, attempts=6):
+    '''
+    copy a finished local file to destination in one go: copy next to it under a temporary
+    name, then rename over the old file (so the destination is never half written).
+    Retries if the cloud folder is busy (TimeoutError / OSError), waiting 2, 4, 8 ... s.
+    '''
+    folder, name = os.path.split(os.path.abspath(destination))
+    temporary = os.path.join(folder, '.~saving_' + name)
+    wait = 2
+    for attempt in range(attempts):
+        try:
+            shutil.copyfile(local_file, temporary)
+            os.replace(temporary, destination)
+            return
+        except OSError as e:
+            if attempt == attempts - 1:
+                print('\n!!! Could not save ' + destination + ' (' + str(e) + ')')
+                print('    the new version is kept at ' + local_file)
+                raise
+            print('... ' + name + ': the folder is busy (' + type(e).__name__ + '), trying again in ' + str(wait) + ' s')
+            _time.sleep(wait)
+            wait *= 2
+
+@contextlib.contextmanager
+def excelWriter(excel_filename, **kwargs):
+    '''
+    use like pd.ExcelWriter (same arguments): with excelWriter(f, engine='openpyxl', mode='a', ...) as writer
+    Writing an xlsx (a zip file) jumps back and forth inside the file. In a cloud folder
+    (~/Library/CloudStorage/OneDrive...) that can hang while the cloud app is syncing the file,
+    and fail with TimeoutError [Errno 60]. So the writing is done on a local copy, which is
+    then copied back in one go (see _moveIntoPlace).
+    '''
+    local_folder = tempfile.mkdtemp(prefix='crittergait_')
+    local_file = os.path.join(local_folder, os.path.basename(excel_filename))
+    if kwargs.get('mode') == 'a' and os.path.exists(excel_filename):
+        shutil.copyfile(excel_filename, local_file)
+    with pd.ExcelWriter(local_file, **kwargs) as writer:
+        yield writer
+    _moveIntoPlace(local_file, excel_filename)
+    shutil.rmtree(local_folder, ignore_errors=True)
+
+def saveWorkbook(wb, excel_filename):
+    ''' wb.save(excel_filename) for an openpyxl workbook, through a local copy (see excelWriter) '''
+    local_folder = tempfile.mkdtemp(prefix='crittergait_')
+    local_file = os.path.join(local_folder, os.path.basename(excel_filename))
+    wb.save(local_file)
+    _moveIntoPlace(local_file, excel_filename)
+    shutil.rmtree(local_folder, ignore_errors=True)
+
 def fileStem(file_name):
     ''' file name without its extension: 'folder/clip_1.5-3.mp4' -> 'folder/clip_1.5-3' '''
     return os.path.splitext(file_name)[0]
@@ -167,7 +224,7 @@ def getFrameTimes(movie_file):
     frame_times = np.array(frame_times)
 
     if excel_file_exists:
-        with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+        with excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
             pd.DataFrame({'times': frame_times}).to_excel(writer, index=False, sheet_name='pathtracking')
     return frame_times
 

@@ -9,6 +9,7 @@ Created on Sat Nov 18 19:43:48 2023
 import os
 import glob
 import pandas as pd
+import gaitFunctions
 
 replaceme = 'tardigrade00'
 newthing = 'tardigrade'
@@ -72,7 +73,7 @@ for x in xls:
         
         d = {'Parameter':parameters,'Value':values}
         df = pd.DataFrame(d)
-        with pd.ExcelWriter(x, if_sheet_exists='replace', engine='openpyxl', mode='a') as writer:
+        with gaitFunctions.excelWriter(x, if_sheet_exists='replace', engine='openpyxl', mode='a') as writer:
             df.to_excel(writer, index=False, sheet_name='identity')
     
         os.rename(x, x.replace(replaceme, newthing))

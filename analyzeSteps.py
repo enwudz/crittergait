@@ -146,7 +146,7 @@ def main(movie_file):
         
     ## Save the dataframe to the excel file, in the step_timing sheet
     print("\nSaving step data to 'step_timing' sheet\n")
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
         step_data_df.to_excel(writer, index=False, sheet_name='step_timing')
         
     ## Calculate average step parameters for each leg, and write to the step_stats sheet of the excel file
@@ -212,7 +212,7 @@ def main(movie_file):
             gait_df[speed_col] = coord_speed_vec
 
     print('\nSaving gaits to gait_styles sheet ... \n')
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
         gait_df.to_excel(writer, index=False, sheet_name='gait_styles')
 
     # DONE WITH MAIN
@@ -282,7 +282,7 @@ def removeOldStepSheets(excel_filename, sheets):
     for sheet in old_sheets:
         print('... Removing old ' + sheet)
         wb.remove(wb[sheet])
-    wb.save(excel_filename)
+    gaitFunctions.saveWorkbook(wb, excel_filename)
 
 def badLeg(leg, movie_file):
     print('\n **** No data for ' + leg + ' ****')
@@ -483,7 +483,7 @@ def saveStepStats(legs, step_data_df, excel_filename):
           'mean distance':distances}
     
     df = pd.DataFrame(d)
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
         df.to_excel(writer, index=False, sheet_name='step_stats')
 
 def getSpeedForStep(step_data_df, pathtracking_df, pathstats_df):

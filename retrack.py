@@ -68,7 +68,7 @@ for xl in xls:
     if len(steptracking_sheets) > 0:
         for i, sheet in enumerate(steptracking_sheets):
             df = steptracking_sheet_data[i]
-            with pd.ExcelWriter(xl, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
+            with gaitFunctions.excelWriter(xl, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
                 df.to_excel(writer, index=False, sheet_name=sheet)
                 
     # run analyzeSteps

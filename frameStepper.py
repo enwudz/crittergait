@@ -135,7 +135,7 @@ def saveFootData(excel_file, sheet, feet, legs):
         keys.extend([leg + '_down', leg + '_up'])
         values.extend([' '.join(str(t) for t in downs), ' '.join(str(t) for t in ups)])
     df = pd.DataFrame({'leg_state': keys, 'times': values})
-    with pd.ExcelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+    with gaitFunctions.excelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name=sheet)
 
 CHECKS_SHEET = 'step_checks'  # flags marked as checked (k), so they don't come back
@@ -161,7 +161,7 @@ def saveAccepted(excel_file, sheet, accepted):
     rows = pd.DataFrame([{'bout': sheet, 'leg': leg, 'time': t, 'check': check} for leg, t, check in accepted],
                         columns=['bout', 'leg', 'time', 'check'])
     df = rows if len(df) == 0 else (pd.concat([df, rows], ignore_index=True) if len(rows) else df)
-    with pd.ExcelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+    with gaitFunctions.excelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name=CHECKS_SHEET)
 
 def chooseBout(path_stats, frame_times):

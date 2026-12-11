@@ -170,7 +170,7 @@ def main(combined_file):
     species = clipSpecies(sorted(all_step_df['clip'].unique()), os.path.dirname(os.path.abspath(combined_file)))
     df = coordinationTable(all_step_df, gait_speeds_df, species)
     print('Adding coordination data for ' + str(len(df)) + ' individuals to ' + combined_file)
-    with pd.ExcelWriter(combined_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+    with gaitFunctions.excelWriter(combined_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name='coordination')
     return df
 

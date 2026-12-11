@@ -119,7 +119,7 @@ def setup_movie(movie_file):
     cliptimes['Clip Ends'] = vid_length
     
     df2 = pd.DataFrame([cliptimes])
-    with pd.ExcelWriter(excel_filename, engine='openpyxl', mode='a') as writer:
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', mode='a') as writer:
         df2.to_excel(writer, index=False, sheet_name = 'clip times' )
 
 def make_identity_sheet(info):
@@ -130,7 +130,7 @@ def make_identity_sheet(info):
     vals = [info[x] for x in print_order if x in print_order]
     d = {'Parameter':print_order,'Value':vals}
     df = pd.DataFrame(d)
-    with pd.ExcelWriter(excel_filename, engine='openpyxl') as writer:
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl') as writer:
         df.to_excel(writer, index=False, sheet_name='identity')
     return excel_filename
 

@@ -155,7 +155,7 @@ def save_clips(excel_file, clip_starts, clip_ends):
                     vals = [info[x] for x in print_order if x in print_order]
                     d = {'Parameter':print_order,'Value':vals}
                     df = pd.DataFrame(d)
-                    with pd.ExcelWriter(clip_excel) as writer:
+                    with gaitFunctions.excelWriter(clip_excel) as writer:
                         df.to_excel(writer, index=False, sheet_name='identity')
 
                     # add frame times to pathtracking tab for this clip
