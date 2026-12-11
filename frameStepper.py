@@ -55,6 +55,9 @@ there change, the check runs again. The thresholds are the QC_ settings below.
 
 Saved in the clip's excel file, sheet steptracking_<bout start>-<bout end>:
 one row per leg and state (e.g. L1_down, L1_up), times in seconds.
+
+When all legs of the clip are tracked and its rear legs have not been measured yet,
+legMeasure.py starts right away (k there skips it for now; MEASURE_LEGS = False turns this off).
 """
 
 import os
@@ -80,6 +83,7 @@ ARROWS = {  # arrow key codes differ between Mac, Linux and Windows
     'left': [63234, 65361, 2424832], 'right': [63235, 65363, 2555904],
     'up': [63232, 65362, 2490368], 'down': [63233, 65364, 2621440]}
 SPEEDS = [0.1, 0.25, 0.5, 1]
+MEASURE_LEGS = True   # after tracking all legs of a clip, measure its rear legs (legMeasure) if not done yet
 ZOOMS = [1.4, 1.0, 1.8, 2.6]   # height of the rotated view, in body lengths (z cycles through them)
 
 HELP = ['MARKING STEPS (one leg at a time)',
@@ -993,6 +997,16 @@ def main(movie_file, resize=100, bout=None):
         for leg, t, text in stepper.flags:
             print('  {:3s} {:7.3f} s  {}'.format(leg, t, text))
     print('Saved in ' + excel_file + ', sheet ' + sheet)
+
+    # rear leg measures (legMeasure.py): once all legs are tracked, if this clip has none yet
+    if not todo and MEASURE_LEGS:
+        try:
+            import legMeasure
+            if not legMeasure.measured(excel_file):
+                print('\nNo rear leg measures for this clip yet: starting legMeasure (k = skip for now)')
+                legMeasure.measureClip(movie_file)
+        except Exception as problem:  # the step tracking is saved already
+            print('(legMeasure did not run: ' + str(problem) + ')')
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
