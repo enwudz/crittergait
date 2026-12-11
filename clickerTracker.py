@@ -16,7 +16,9 @@ How it works:
          b / Backspace   back to the previous frame (its clicks are cleared)
          r               redo the clicks on this frame
          x               the animal can't be seen in this frame: skip it
-         z               zoom in (2x, 4x) around the animal, and back out
+         z               zoom in (2x, 4x, 8x) around the animal, and back out
+       Head and tail: after the first frame's clicks, the view zooms in on the animal
+       (the view about 2.5 body lengths tall) and follows it from frame to frame; z changes the zoom.
          m               measure the animal's width on this frame (afterwards)
          q               quit (the clicks so far are kept: run again to carry on)
        The clicks are saved as you go in <clip>_clicks.json, so you can stop and carry on later.
@@ -47,6 +49,8 @@ from windowTools import windowSpace, placeWindow, uiScale
 
 ## PARAMETERS TO ADJUST
 DEFAULT_INTERVAL = 0.5   # seconds between clicked frames
+ZOOMS = [1, 2, 4, 8]      # zoom levels (z cycles through them)
+AUTO_ZOOM_LENGTHS = 2.5   # head and tail: after the first clicks, zoom so the view is this many body lengths tall
 #######################
 
 DARK = (40, 40, 40)
@@ -191,6 +195,7 @@ class Clicker:
         self.confirm_quit = False
         self.redraw = True
         self.zoom = 1
+        self.auto_zoomed = False         # zoomed in on the animal once its length is known (head and tail)
         self.view = (0.0, 0.0, 1.0)      # (left, top) of the view in full-size pixels, and screen pixels per pixel
         self.window = 'clickerTracker: ' + os.path.basename(movie_file)
         self.position = next((i for i, f in enumerate(frames) if f not in clicks), len(frames))
@@ -203,6 +208,7 @@ class Clicker:
         max_height = (space_height - 20) * self.ui - self.banner_height
         self.scale = min(max_width / self.frame_width, max_height / self.frame_height, 1.0 * self.ui)
         self.display_size = (int(self.frame_width * self.scale), int(self.frame_height * self.scale))
+        self.autoZoom()  # carrying on from saved clicks: zoom in straight away
 
     def loadFrames(self):
         ''' read the frames to click, once, and keep them as JPEGs '''
@@ -282,7 +288,7 @@ class Clicker:
         size = cv2.getTextSize(progress, FONT, 0.6 * k, max(1, int(k)))[0][0]
         cv2.putText(banner, progress, (self.display_size[0] - size - int(14 * k), int(30 * k)), FONT, 0.6 * k,
                     DARK, max(1, int(k)), cv2.LINE_AA)
-        keys = 'b = back    r = redo    x = not visible    z = zoom' + (' ({}x)'.format(self.zoom) if self.zoom > 1 else '') + \
+        keys = 'b = back    r = redo    x = not visible    z = zoom' + (' ({:g}x)'.format(self.zoom) if self.zoom > 1 else '') + \
                '    m = measure on this frame    q = quit (clicks kept)'
         cv2.putText(banner, keys, (int(14 * k), int(60 * k)), FONT, 0.55 * k, DARK, max(1, int(k)), cv2.LINE_AA)
         if self.message:
@@ -297,16 +303,40 @@ class Clicker:
         return (int(round((point[0] - left) * s)), int(round((point[1] - top) * s)))
 
     def lastCenter(self):
-        ''' where to zoom in: this frame's first click, else the last clicked frame, else the middle '''
-        if self.pending:
-            return self.pending[0]
-        frame_index = self.frames[self.position] if self.position < len(self.frames) else None
-        if self.clicks.get(frame_index):
-            return center(self.clicks[frame_index])
+        '''
+        where to zoom in: the last clicked frame before this one (so the view stays put while
+        clicking head and tail), else this frame's clicks, else the middle
+        '''
         previous = [f for f in self.frames[:self.position] if self.clicks.get(f)]
         if previous:
             return center(self.clicks[previous[-1]])
+        frame_index = self.frames[self.position] if self.position < len(self.frames) else None
+        if self.clicks.get(frame_index):
+            return center(self.clicks[frame_index])
+        if self.pending:
+            return self.pending[0]
         return (self.frame_width / 2, self.frame_height / 2)
+
+    def autoZoom(self, body_lengths=AUTO_ZOOM_LENGTHS):
+        '''
+        head and tail: zoom in so the view is about body_lengths (2.5) of the animal tall, using
+        the body length from the last frame clicked; only once, so a zoom chosen with z is kept
+        '''
+        if self.auto_zoomed or self.needed != 2:
+            return
+        clicked = [f for f in self.frames if len(self.clicks.get(f) or []) == 2]
+        if not clicked:
+            return
+        head, tail = self.clicks[clicked[-1]]
+        length = float(np.hypot(head[0] - tail[0], head[1] - tail[1]))
+        self.auto_zoomed = True
+        if length < 1:
+            return
+        wanted = self.display_size[1] / (self.scale * body_lengths * length)
+        wanted = min(round(wanted, 1), max(ZOOMS))
+        if wanted >= 1.2:
+            self.zoom = wanted
+            self.message = 'zoomed in {:g}x on the animal (z to change)'.format(self.zoom)
 
     # ---- input
     def onMouse(self, event, x, y, flags, param):
@@ -324,6 +354,7 @@ class Clicker:
             self.pending = []
             self.save()
             self.move(1)
+            self.autoZoom()
         self.redraw = True
 
     def move(self, step):
@@ -372,7 +403,9 @@ class Clicker:
                 self.save()
                 self.move(1)
             elif key == ord('z'):
-                self.zoom = {1: 2, 2: 4}.get(self.zoom, 1)
+                self.zoom = next((z for z in ZOOMS if z > self.zoom), 1)  # next level up, after 8x back to 1x
+                self.auto_zoomed = True
+                self.message = ''
             elif key == ord('m'):
                 self.measure_frame = self.frames[self.position]
                 self.message = 'the animal will be measured on this frame'
