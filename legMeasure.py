@@ -60,9 +60,9 @@ POINTS = [('L4 base', 'LEFT rear leg (L4): click where it joins the body'),
           ('R4 tip', 'RIGHT rear leg (R4): click the TIP (end of the claws)'),
           ('rear end', 'REAR END of the body, on the midline')]
 COLORS = [(0, 140, 255), (0, 140, 255), (200, 90, 0), (200, 90, 0), (40, 150, 40)]  # blue, green, red
-ZOOMS = [0.8, 0.6, 1.1]       # height of the view, in body lengths
+ZOOMS = [0.5, 0.35, 0.8]      # height of the view, in body lengths
 SEPARATION = 0.5             # seconds between the frames n / p offer
-REAR_SHIFT = 0.3              # view centre: this many body lengths behind the tracked centre
+REAR_SHIFT = 0.42             # view centre: this many body lengths behind the tracked centre
 SHEET = 'leg_measures'
 FOLDER = 'leg_measures'
 FONT = cv2.FONT_HERSHEY_SIMPLEX
