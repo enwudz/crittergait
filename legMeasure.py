@@ -483,8 +483,11 @@ def combineMeasures(clips):
             spread = 1.4826 * np.median(np.abs(values[ok] - median)) if ok.any() else np.nan
             if not spread > 0:
                 continue
+            pixels = per_animal['body length (pixels)'].values.astype(float) if 'body length (pixels)' in per_animal \
+                else np.full(len(values), np.inf)
             big = (np.abs(values - median) > ANIMAL_ANGLE if c in ANGLES else
-                   np.abs(values - median) > ANIMAL_DIFFERENCE * abs(median))
+                   (np.abs(values - median) > ANIMAL_DIFFERENCE * abs(median)) &
+                   (np.abs(values - median) * pixels > MIN_PIXELS))
             for i in np.where(ok & (np.abs(values - median) / spread > ANIMAL_Z) & big)[0]:
                 animal_flags[i].append('{} {:.3g} vs {:.3g} (median of the animals)'.format(c, values[i], median))
     per_animal['flags'] = ['; '.join(f) for f in animal_flags]
