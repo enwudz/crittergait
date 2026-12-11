@@ -33,8 +33,8 @@ Saved in the clip's excel file, sheet leg_measures: the clicked points (movie pi
   base separation: distance between the two leg bases
   tip separation: distance between the two leg tips
   angle between legs (degrees, base -> tip of each leg)
-  splay, left / right: angle of each leg from straight back along the body axis
-      (degrees, outward positive)
+  splay, left / right: angle of each leg from straight back (perpendicular to the line
+      between the leg bases), degrees, outward positive
   base to rear end: how far in front of the rear end of the body the legs are inserted
       (from the midpoint of the two bases, along the body axis)
 A picture of the frame with the clicks is saved in leg_measures/ for checking.
@@ -60,7 +60,7 @@ POINTS = [('L4 base', 'LEFT rear leg (L4): drag from where it joins the body to 
           ('rear end', 'click the REAR END of the body, on the midline')]
 STEPS = [('L4 base', 'L4 tip'), ('R4 base', 'R4 tip'), ('rear end',)]  # what one drag / click sets
 COLORS = [(0, 140, 255), (0, 140, 255), (200, 90, 0), (200, 90, 0), (40, 150, 40)]  # blue, green, red
-ZOOMS = [0.5, 0.35, 0.8]      # height of the view, in body lengths
+ZOOMS = [0.5, 0.35, 0.25, 0.8]  # height of the view, in body lengths (z cycles through them)
 SEPARATION = 0.5             # seconds between the frames n / p offer
 REAR_SHIFT = 0.42             # view centre: this many body lengths behind the tracked centre
 SHEET = 'leg_measures'
@@ -143,13 +143,23 @@ def measures(points, bearing, body_length, scale):
     add('base separation', np.linalg.norm(p['R4 base'] - p['L4 base']))
     add('tip separation', np.linalg.norm(p['R4 tip'] - p['L4 tip']))
     out['angle between legs (degrees)'] = angleBetween(p['L4 tip'] - p['L4 base'], p['R4 tip'] - p['R4 base'])
-    # splay: angle from straight back, outward positive (left side = the animal's left)
-    side_left = np.array([-ahead[1], ahead[0]]) * -1  # with y down, the animal's left when facing 'ahead'
-    for leg, side in [('L4', side_left), ('R4', -side_left)]:
-        v = p[leg + ' tip'] - p[leg + ' base']
-        a = angleBetween(v, back)
-        out[leg + ' splay (degrees)'] = a * (1 if np.dot(v, side) >= 0 else -1) if np.isfinite(a) else np.nan
+    # splay: angle of each leg from straight back, outward (away from the other leg) positive.
+    # 'Straight back' is perpendicular to the line between the two leg bases (the tracked heading
+    # can be several degrees off the body axis); the tracked heading only says which way is back.
     middle = (p['L4 base'] + p['R4 base']) / 2
+    across = p['R4 base'] - p['L4 base']
+    if np.all(np.isfinite(across)) and np.linalg.norm(across) > 0:
+        axis = np.array([across[1], -across[0]]) / np.linalg.norm(across)
+        axis = axis if np.dot(axis, back) >= 0 else -axis
+    else:
+        axis = back
+    for leg in ['L4', 'R4']:
+        v = p[leg + ' tip'] - p[leg + ' base']
+        a = angleBetween(v, axis)
+        outward = p[leg + ' base'] - middle
+        if not np.all(np.isfinite(outward)) or np.linalg.norm(outward) == 0:  # one base missing
+            outward = np.array([-axis[1], axis[0]]) * (1 if leg == 'R4' else -1)
+        out[leg + ' splay (degrees)'] = a * (1 if np.dot(v, outward) >= 0 else -1) if np.isfinite(a) else np.nan
     add('base to rear end', float(np.dot(middle - p['rear end'], ahead)))
     return out
 
@@ -374,7 +384,10 @@ SCALED = ['L4 length (body lengths)', 'R4 length (body lengths)', 'leg 4 length,
           'base separation (body lengths)', 'tip separation (body lengths)', 'base to rear end (body lengths)']
 ANGLES = ['angle between legs (degrees)', 'L4 splay (degrees)', 'R4 splay (degrees)']
 CLIP_DIFFERENCE = 0.25     # a clip differs from the animal's other clips by more than this fraction ...
-CLIP_ANGLE = 15            # ... or this many degrees
+CLIP_ANGLE = 20            # ... or this many degrees,
+MIN_PIXELS = 3             # ... by more than this many movie pixels (about how precise a click is),
+CLIP_Z = 3                 # ... and by more than this many times the usual scatter between the clips of
+                           #     one animal (robust SD over the animals with 2 or more clips)
 SIDE_DIFFERENCE = 0.3      # left and right rear legs of one clip differ by more than this fraction
 ANIMAL_Z = 3.5             # an animal this many robust SDs from the other animals (median, MAD) ...
 ANIMAL_DIFFERENCE = 0.2    # ... and more than this fraction (scaled measures) ...
@@ -392,7 +405,15 @@ def readMeasures(excel_file):
     def value(v):
         number = pd.to_numeric(v, errors='coerce')
         return v if pd.isna(number) and isinstance(v, str) else number
-    return {m: value(v) for m, v in zip(df['measure'], df['value'])}
+    values = {m: value(v) for m, v in zip(df['measure'], df['value'])}
+    # the measures again from the clicked points, so changes in how they are calculated apply to old clips
+    points = {name: (values.get(name + ' x', np.nan), values.get(name + ' y', np.nan)) for name, _ in POINTS}
+    try:
+        values.update(measures(points, float(values['body bearing (degrees)']), float(values['body length (pixels)']),
+                               float(values.get('scale (pixels per mm)', np.nan))))
+    except (KeyError, TypeError, ValueError):
+        pass
+    return values
 
 def combineMeasures(clips):
     '''
@@ -414,6 +435,14 @@ def combineMeasures(clips):
     for c in measures_here:
         per_clip[c] = pd.to_numeric(per_clip[c], errors='coerce')
     flags = [[] for _ in range(len(per_clip))]
+    # the usual scatter between clips of one animal, for each measure: a robust SD (1.4826 x the
+    # median distance of a clip from its animal's mean), so one odd clip does not inflate it
+    scatter = {}
+    for c in measures_here:
+        groups = [g.dropna().values for _, g in per_clip.groupby('individual')[c] if g.notna().sum() >= 2]
+        deviations = np.concatenate([np.abs(g - g.mean()) * np.sqrt(len(g) / (len(g) - 1)) for g in groups]) \
+            if groups else np.array([])
+        scatter[c] = 1.4826 * np.median(deviations) if len(deviations) >= 4 else 0.0
     for i, row in per_clip.iterrows():
         missing = [name for name, _ in POINTS if not np.isfinite(pd.to_numeric(row.get(name + ' x'), errors='coerce'))]
         if missing:
@@ -427,11 +456,15 @@ def combineMeasures(clips):
                 value, typical = row[c], others[c].mean()
                 if not (np.isfinite(value) and np.isfinite(typical)):
                     continue
+                if abs(value - typical) <= CLIP_Z * scatter[c] * np.sqrt(1 + 1 / others[c].notna().sum()):
+                    continue  # within the usual scatter between clips
                 if c in ANGLES and abs(value - typical) > CLIP_ANGLE:
                     flags[i].append('{} {:.0f} vs {:.0f} in its other clips'.format(c.split(' (')[0], value, typical))
-                elif c in SCALED and typical != 0 and abs(value - typical) / abs(typical) > CLIP_DIFFERENCE:
+                elif c in SCALED and typical != 0 and abs(value - typical) / abs(typical) > CLIP_DIFFERENCE and \
+                        abs(value - typical) * float(row.get('body length (pixels)', np.inf)) > MIN_PIXELS:
                     flags[i].append('{} {:.3f} vs {:.3f} in its other clips'.format(c, value, typical))
     per_clip['flags'] = ['; '.join(f) for f in flags]
+    per_clip['flags'] = per_clip['flags'].fillna('')
 
     numeric = [c for c in per_clip.columns if c.endswith(')') and pd.api.types.is_numeric_dtype(per_clip[c])
                and not c.startswith(('frame', 'time', 'scale', 'body bearing'))]
