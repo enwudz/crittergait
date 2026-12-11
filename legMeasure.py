@@ -367,6 +367,96 @@ def measured(excel_file):
     except Exception:
         return False
 
+#### combining clips (combineClips) ############################################
+
+# measures compared between clips and between animals: scaled to body length, or angles
+SCALED = ['L4 length (body lengths)', 'R4 length (body lengths)', 'leg 4 length, mean (body lengths)',
+          'base separation (body lengths)', 'tip separation (body lengths)', 'base to rear end (body lengths)']
+ANGLES = ['angle between legs (degrees)', 'L4 splay (degrees)', 'R4 splay (degrees)']
+CLIP_DIFFERENCE = 0.25     # a clip differs from the animal's other clips by more than this fraction ...
+CLIP_ANGLE = 15            # ... or this many degrees
+SIDE_DIFFERENCE = 0.3      # left and right rear legs of one clip differ by more than this fraction
+ANIMAL_Z = 3.5             # an animal this many robust SDs from the other animals (median, MAD) ...
+ANIMAL_DIFFERENCE = 0.2    # ... and more than this fraction (scaled measures) ...
+ANIMAL_ANGLE = 10          # ... or this many degrees from their median
+MIN_ANIMALS = 5            # ... with at least this many animals measured
+
+def readMeasures(excel_file):
+    ''' {measure: value} from a clip's leg_measures sheet, or None '''
+    try:
+        if SHEET not in pd.ExcelFile(excel_file).sheet_names:
+            return None
+        df = pd.read_excel(excel_file, sheet_name=SHEET)
+    except Exception:
+        return None
+    def value(v):
+        number = pd.to_numeric(v, errors='coerce')
+        return v if pd.isna(number) and isinstance(v, str) else number
+    return {m: value(v) for m, v in zip(df['measure'], df['value'])}
+
+def combineMeasures(clips):
+    '''
+    clips: [(clip name, individual id, excel file)]. Returns (one row per clip, one row per
+    individual: the mean over its clips), each with a 'flags' column of potential problems:
+      clip: a leg or point not measured; left and right rear legs very different in length;
+            a measure (scaled to body length, or an angle) far from the animal's other clips
+      individual: a measure far from the other animals (robust z, scaled to body length)
+    '''
+    rows = []
+    for clip, uid, excel_file in clips:
+        values = readMeasures(excel_file)
+        if values is not None:
+            rows.append(dict({'clip': clip, 'individual': uid}, **values))
+    if not rows:
+        return pd.DataFrame(), pd.DataFrame()
+    per_clip = pd.DataFrame(rows)
+    measures_here = [c for c in SCALED + ANGLES if c in per_clip]
+    for c in measures_here:
+        per_clip[c] = pd.to_numeric(per_clip[c], errors='coerce')
+    flags = [[] for _ in range(len(per_clip))]
+    for i, row in per_clip.iterrows():
+        missing = [name for name, _ in POINTS if not np.isfinite(pd.to_numeric(row.get(name + ' x'), errors='coerce'))]
+        if missing:
+            flags[i].append('not measured: ' + ', '.join(missing))
+        left, right = row.get('L4 length (body lengths)'), row.get('R4 length (body lengths)')
+        if np.isfinite(left) and np.isfinite(right) and abs(left - right) / max(left, right) > SIDE_DIFFERENCE:
+            flags[i].append('L4 and R4 lengths differ by {:.0f}%'.format(100 * abs(left - right) / max(left, right)))
+        others = per_clip[(per_clip.individual == row.individual) & (per_clip.index != i)]
+        if len(others):
+            for c in measures_here:
+                value, typical = row[c], others[c].mean()
+                if not (np.isfinite(value) and np.isfinite(typical)):
+                    continue
+                if c in ANGLES and abs(value - typical) > CLIP_ANGLE:
+                    flags[i].append('{} {:.0f} vs {:.0f} in its other clips'.format(c.split(' (')[0], value, typical))
+                elif c in SCALED and typical != 0 and abs(value - typical) / abs(typical) > CLIP_DIFFERENCE:
+                    flags[i].append('{} {:.3f} vs {:.3f} in its other clips'.format(c, value, typical))
+    per_clip['flags'] = ['; '.join(f) for f in flags]
+
+    numeric = [c for c in per_clip.columns if c.endswith(')') and pd.api.types.is_numeric_dtype(per_clip[c])
+               and not c.startswith(('frame', 'time', 'scale', 'body bearing'))]
+    per_animal = per_clip.groupby('individual')[numeric].mean().reset_index()
+    per_animal.insert(1, 'clips measured', per_clip.groupby('individual').size().values)
+    clip_flags = per_clip[per_clip['flags'] != ''].groupby('individual').size()
+    animal_flags = [[] for _ in range(len(per_animal))]
+    for i, uid in enumerate(per_animal.individual):
+        if uid in clip_flags:
+            animal_flags[i].append('{} clip{} flagged'.format(clip_flags[uid], '' if clip_flags[uid] == 1 else 's'))
+    if len(per_animal) >= MIN_ANIMALS:
+        for c in [c for c in SCALED + ANGLES if c in per_animal]:
+            values = per_animal[c].values.astype(float)
+            ok = np.isfinite(values)
+            median = np.median(values[ok]) if ok.any() else np.nan
+            spread = 1.4826 * np.median(np.abs(values[ok] - median)) if ok.any() else np.nan
+            if not spread > 0:
+                continue
+            big = (np.abs(values - median) > ANIMAL_ANGLE if c in ANGLES else
+                   np.abs(values - median) > ANIMAL_DIFFERENCE * abs(median))
+            for i in np.where(ok & (np.abs(values - median) / spread > ANIMAL_Z) & big)[0]:
+                animal_flags[i].append('{} {:.3g} vs {:.3g} (median of the animals)'.format(c, values[i], median))
+    per_animal['flags'] = ['; '.join(f) for f in animal_flags]
+    return per_clip, per_animal
+
 #### main ######################################################################
 
 def measureClip(movie_file):

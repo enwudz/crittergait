@@ -16,6 +16,10 @@ Combine the data from every clip in this folder into one excel file,
                      and coordination strength
     gait_speeds      one row per frame with gait data, from every clip
     coordination     one row per individual: coordination of the legs (combineCoordination.py)
+    leg_measures     one row per clip: rear leg measures (legMeasure.py), with flags
+    leg_summaries    one row per individual: the mean of its clips' leg measures, with flags
+                     (a clip far from the animal's other clips, or an animal far from the
+                     others, scaled to body length; see legMeasure.combineMeasures)
 
 An individual can have several clips. Its clips are pooled: totals are summed
 over clips (distance, duration, stops ...), averages are taken over all its
@@ -356,11 +360,12 @@ def main(saveExcel=True):
           gaitFunctions.getICPgroup(len(coordinated_legs)) + '\n')
 
     pool = Pool()
-    step_frames, gait_frames = [], []
+    step_frames, gait_frames, leg_clips = [], [], []
     for movie, excel in clips:
         print('**** ' + movie)
         identity = clipIdentity(movie, excel)
         uid = identity['uniq_id']
+        leg_clips.append((identity['clip'], uid, excel))
         coordinated_legs, special_legs = gaitFunctions.getLegLists(identity['species'] or species, printreport=False)
         addPath(pool, uid, movie, excel)
 
@@ -409,12 +414,26 @@ def main(saveExcel=True):
         except Exception as problem:  # never lose the rest of the combined file because of this
             print('(no coordination sheet: ' + str(problem) + ')')
 
+    # rear leg measures (legMeasure.py)
+    leg_measures, leg_summaries = pd.DataFrame(), pd.DataFrame()
+    try:
+        import legMeasure
+        leg_measures, leg_summaries = legMeasure.combineMeasures(leg_clips)
+        if len(leg_summaries):
+            print('\nRear leg measures: {} clips, {} individuals'.format(len(leg_measures), len(leg_summaries)))
+            for table, what in [(leg_measures, 'clip'), (leg_summaries, 'individual')]:
+                for _, row in table[table['flags'] != ''].iterrows():
+                    print('  check ' + str(row[what]) + ': ' + row['flags'])
+    except Exception as problem:  # never lose the rest of the combined file because of this
+        print('(no leg measures: ' + str(problem) + ')')
+
     if saveExcel:
         out_file = os.path.basename(os.getcwd()) + '_combined.xlsx'
         with gaitFunctions.excelWriter(out_file, engine='openpyxl') as writer:
             for sheet, df in [('path_summaries', path_summaries), ('step_timing', step_timing),
                               ('step_summaries', step_summaries), ('gait_summaries', gait_summaries),
-                              ('gait_speeds', gait_speeds), ('coordination', coordination)]:
+                              ('gait_speeds', gait_speeds), ('coordination', coordination),
+                              ('leg_measures', leg_measures), ('leg_summaries', leg_summaries)]:
                 if len(df):
                     df.to_excel(writer, index=False, sheet_name=sheet)
         print('\nCombined ' + str(len(clips)) + ' clips (' + str(len(path_summaries)) + ' individuals) into ' + out_file)
