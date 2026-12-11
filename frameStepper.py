@@ -19,6 +19,9 @@ Track one leg at a time:
     stance and swing durations marked so far (this leg, or other legs at first)
   - 1-8 or Tab switch to another leg (Tab = next leg not done). Data are saved
     whenever you switch legs, and when you quit.
+  - i inserts a step that was missed in a leg already tracked: press i, then mark the
+    missed up and down (in either order) where they belong. Normally a down must follow
+    an up; for these two marks that check is off. i again cancels.
 
 keys in the window:
     n  .  right arrow    next frame (hold down to scroll)
@@ -28,6 +31,7 @@ keys in the window:
     space                play / pause          [  ]   slower / faster
     d / u                foot down / foot up at this frame
     x                    delete the mark at this frame (or the last one added)
+    i                    insert a missed step (an up and a down) between marks already made
     j                    jump to just before the next expected event
     c                    go to the next thing to check (see below)
     k                    the flagged marks here are right: stop flagging them (k again undoes)
@@ -81,6 +85,7 @@ ZOOMS = [1.4, 1.0, 1.8, 2.6]   # height of the rotated view, in body lengths (z 
 HELP = ['MARKING STEPS (one leg at a time)',
         '  d   foot DOWN here (stance starts)     u   foot UP here (swing starts)',
         '  x   delete the mark at this frame (or the last one added)',
+        '  i   insert a missed step: i, then mark its up and down (either order)',
         '  j   jump to just before the next expected down / up',
         '  1-8 or Tab   choose a leg (Tab = next leg not done yet)',
         'CHECKING',
@@ -446,6 +451,7 @@ class FrameStepper:
         self.message = ''
         self.unsaved = False
         self.added = []                    # marks in the order they were added (for x)
+        self.inserting = 0                 # marks still to make for a missed step (i): 2, 1 or 0
         self.outside = []                  # ends of the animal outside the video in this frame
         self.window = 'frameStepper: ' + os.path.basename(movie_file)
         # fill the screen: banner on top, picture, step diagram below
@@ -484,6 +490,22 @@ class FrameStepper:
         before = [m for m in marks if m[0] < t]
         after = [m for m in marks if m[0] > t]
         word = 'down' if kind == 'd' else 'up'
+        if self.inserting:  # a missed step: the down / up alternation is checked after both marks
+            marks.append((t, kind))
+            marks.sort()
+            self.added.append((self.leg, t, kind))
+            self.unsaved = True
+            self.inserting -= 1
+            self.updateFlags()
+            if self.inserting:
+                self.message = 'inserting a step in {}: {} at {:.3f} s; now mark the {}'.format(
+                    self.leg, word, t, 'up' if kind == 'd' else 'down')
+            elif self.alternates():
+                self.message = 'inserted a step in {}: {} at {:.3f} s'.format(self.leg, word, t)
+            else:
+                self.message = ('{} {} at {:.3f} s, but downs and ups no longer alternate in {}: '
+                                'c shows where (x deletes a mark)').format(self.leg, word, t, self.leg)
+            return
         if before and before[-1][1] == kind:
             self.message = '{} is already {} since {:.3f} s (x there deletes it)'.format(self.leg, word, before[-1][0])
             return
@@ -500,6 +522,24 @@ class FrameStepper:
         if nxt is not None:
             self.message += '      j = jump to the next {} (expected about {:.2f} s)'.format(
                 'up' if nxt[1] == 'u' else 'down', self.times[nxt[0]])
+
+    def alternates(self, leg=None):
+        kinds = [k for t, k in self.marks(leg)]
+        return all(a != b for a, b in zip(kinds[:-1], kinds[1:]))
+
+    def startInsert(self):
+        ''' i: the next two marks of this leg are a missed step (an up and a down) '''
+        if self.inserting:
+            self.inserting = 0
+            self.message = 'inserting cancelled' + ('' if self.alternates() else
+                                                    ': downs and ups do not alternate in ' + self.leg + ' (c shows where)')
+            return
+        if not self.marks():
+            self.message = self.leg + ' has no marks yet: just mark d and u'
+            return
+        self.playing = False
+        self.inserting = 2
+        self.message = 'insert a missed step in {}: mark its up (u) and down (d), in either order   (i = cancel)'.format(self.leg)
 
     def deleteMark(self):
         marks = self.marks()
@@ -573,6 +613,7 @@ class FrameStepper:
             return
         self.save()
         self.leg = leg
+        self.inserting = 0
         marks = self.marks()
         self.message = 'now tracking ' + leg + ('  (' + str(len(marks)) + ' marks so far)' if marks else '')
         self.goTo(self.frameOf(marks[-1][0]) if marks else 0)
@@ -679,6 +720,8 @@ class FrameStepper:
             state, color = 'DOWN (stance)', GREEN
         else:
             state, color = 'UP (swing)', ORANGE
+        if self.inserting:
+            state += '   INSERTING A STEP: mark ' + ('its up and down' if self.inserting == 2 else 'the other end')
         cv2.putText(banner, self.leg + ': ' + state, (14, 44), FONT, 1.3, color, 3, cv2.LINE_AA)
         info = 'frame {} of {}   {:.3f} s'.format(self.position + 1, len(self.frames), self.times[self.position])
         info += ('   playing ' + str(SPEEDS[self.speed_index]) + 'x') if self.playing else ''
@@ -807,6 +850,8 @@ class FrameStepper:
             self.mark(char)
         elif char == 'x':
             self.deleteMark()
+        elif char == 'i':
+            self.startInsert()
         elif char == 'j':
             self.playing = False
             self.jump()
