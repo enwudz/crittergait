@@ -39,6 +39,12 @@ from several clips. For each animal:
   3. in that order, whole bouts are added while they fit within MAX_SECONDS;
      a bout too long to fit gives just the part (MAX_SECONDS minus what is planned,
      at least MIN_PIECE seconds) whose speed is closest to the average
+Segments (Dec 2026): a cruise bout longer than one segment plus one gap (SEGMENT_STRIDES +
+GAP_STRIDES strides, using the group stride period) is split into segments of SEGMENT_STRIDES
+strides with GAP_STRIDES strides between them; the gaps are not tracked. Segments are chosen
+one per bout first (the segment of each bout closest to the average speed, bouts in the order
+above), then a second per bout, and so on, so the strides are spread over as many bouts and
+clips as possible. Each segment is its own row in the plan (and its own steptracking sheet).
 So each animal gets MAX_SECONDS if its clips have that much cruising; animals
 with less than MIN_SECONDS are flagged.
 Bouts marked 'skipped' in step_tracking_plan.csv (e.g. the legs could not be seen)
@@ -64,6 +70,11 @@ STRIDE_LENGTH = 0.28  # body lengths per stride, for an estimate before any step
 MIN_SECONDS = 18   # the same in seconds, for plans made in seconds
 MAX_SECONDS = 35
 MIN_PIECE = 3      # shortest part of a bout worth tracking (= shortest cruise bout)
+SEGMENT_STRIDES = 4  # long cruise bouts are split into segments of about this many strides ...
+GAP_STRIDES = 5      # ... with about this many strides left untracked between segments
+                     # (Dec 2026: strides far apart in one bout differ about as much as strides
+                     # from different bouts, so spaced segments from many bouts and clips give a
+                     # more reliable per-animal value than one long stretch). 0 = no segments.
 PLAN_FILE = 'step_tracking_plan.csv'
 PLAN_COLUMNS = ['individual', 'clip', 'start', 'end', 'duration', 'speed (bodylengths/sec)', 'cruise bout', 'status', 'sheet']
 SPEED = 'speed (bodylengths/sec)'
@@ -213,15 +224,36 @@ def entry(info, start, end, bout, status, sheet=None):
 def boutText(bout):
     return str(bout[0]) + '-' + str(bout[1])
 
-def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS, skipped=None):
+def segments(start, end, period, segment_strides=SEGMENT_STRIDES, gap_strides=GAP_STRIDES):
+    '''
+    a cruise bout as [(start, end)] segments of segment_strides strides with gap_strides strides
+    between them; the whole bout if it is not longer than one segment plus one gap (or no period).
+    A last segment shorter than a full one is kept if it is at least MIN_PIECE seconds.
+    '''
+    if period is None or not (np.isfinite(period) and period > 0) or segment_strides <= 0:
+        return [(start, end)]
+    length, gap = segment_strides * period, gap_strides * period
+    if end - start <= length + gap:
+        return [(start, end)]
+    parts, t = [], start
+    while t + MIN_PIECE <= end + 1e-9:
+        parts.append((round(t, 3), round(min(t + length, end), 3)))
+        t += length + gap
+    return parts
+
+def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS, skipped=None, period=None):
     '''
     returns {individual: {'bouts': [entries], 'total': seconds planned or tracked,
                           'available': seconds of cruising in all clips}}
     entries are dicts (PLAN_COLUMNS); status is done, started, to do or skipped
     skipped: set of (clip, start) to leave out (default: from the saved plan)
+    period: group stride period in seconds, for splitting long bouts into segments
+            (default: stridePeriod; nan = no segments)
     '''
     if movie_files is None:
         movie_files = findClips()
+    if period is None:
+        period = stridePeriod(movie_files)[0] if SEGMENT_STRIDES > 0 else np.nan
     if skipped is None:
         skipped = skippedBouts()
     skipped_sheets = skippedSheets()  # skipped bouts that already have step marks
@@ -260,12 +292,18 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                 tracked.append(entry(info, start, end, bout, status, sheet))
             # the other bouts
             for s, e in info['bouts']:
-                if any(s < high and e > low for low, high in tracked_ranges):
+                parts = segments(s, e, period)
+                if len(parts) == 1 and any(s < high and e > low for low, high in tracked_ranges):
                     continue  # (part of) this bout is tracked already
-                if (os.path.basename(info['clip']), round(s, 3)) in skipped:
-                    passed_over.append(entry(info, s, e, boutText((s, e)), 'skipped'))
-                    continue
-                candidates.append(entry(info, s, e, boutText((s, e)), 'to do'))
+                for ps, pe in parts:
+                    if any(ps < high and pe > low for low, high in tracked_ranges):
+                        continue  # this segment (or the bout around it) is tracked already
+                    if (os.path.basename(info['clip']), round(ps, 3)) in skipped:
+                        passed_over.append(entry(info, ps, pe, boutText((s, e)), 'skipped'))
+                        continue
+                    c = entry(info, ps, pe, boutText((s, e)), 'to do')
+                    c['segment_of'] = (info['clip'], s) if len(parts) > 1 else None
+                    candidates.append(c)
 
         # the animal's average speed while moving: every frame of all its clips in which it is
         # not stopped (the speed the group cruise speed is based on, analyzeTrack.groupCruiseSpeed)
@@ -281,6 +319,13 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
         def gap(c):
             return abs(c[SPEED] - average) if np.isfinite(c[SPEED]) and np.isfinite(average) else np.inf
         candidates.sort(key=lambda c: (gap(c), -c['duration']))
+        # spread over bouts: the best segment of every bout first, then the second best, ...
+        seen = {}
+        for c in candidates:
+            key = c.get('segment_of') or id(c)
+            c['round'] = seen.get(key, 0)
+            seen[key] = c['round'] + 1
+        candidates.sort(key=lambda c: c['round'])  # stable: keeps the speed order within a round
 
         total = sum(b['duration'] for b in tracked)
         chosen = []
@@ -290,6 +335,8 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                 break
             if c['duration'] <= room:
                 pick = c
+            elif c.get('segment_of'):  # a segment: shorten it rather than move it
+                pick = entry(c['info'], c['start'], round(c['start'] + room, 3), c['cruise bout'], 'to do')
             else:  # the part of this bout closest to the average speed
                 start, end = closestPart(c['info'], c['start'], c['end'], room, average)
                 pick = entry(c['info'], start, end, c['cruise bout'], 'to do')
@@ -298,7 +345,8 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
 
         bouts = sorted(tracked + chosen + passed_over, key=lambda b: (b['clip'], b['start']))
         for b in bouts:
-            b.pop('info', None)
+            for key in ('info', 'segment_of', 'round'):
+                b.pop(key, None)
         plan[animal] = {'bouts': bouts, 'total': round(total, 2), 'available': round(available, 2), 'speed': average,
                         'clips': len(clips_by_animal[animal])}
     return plan
@@ -470,7 +518,10 @@ def main(low=MIN_STRIDES, high=MAX_STRIDES, unit='strides', save=True):
         print('\n' + strideText(low, high, period, how))
     else:
         min_seconds, max_seconds = low, high
-    plan = makePlan(min_seconds=min_seconds, max_seconds=max_seconds)
+        period = None
+    plan = makePlan(min_seconds=min_seconds, max_seconds=max_seconds, period=period)
+    if SEGMENT_STRIDES > 0:
+        print('Long bouts split into segments of about {} strides, {} strides apart'.format(SEGMENT_STRIDES, GAP_STRIDES))
     printPlan(plan, min_seconds, max_seconds)
     if save and len(plan) > 0:
         savePlan(plan)
