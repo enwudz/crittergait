@@ -45,6 +45,8 @@ strides with GAP_STRIDES strides between them; the gaps are not tracked. Segment
 one per bout first (the segment of each bout closest to the average speed, bouts in the order
 above), then a second per bout, and so on, so the strides are spread over as many bouts and
 clips as possible. Each segment is its own row in the plan (and its own steptracking sheet).
+An animal with too little cruising for the target with gaps gets the gaps too (chosen last),
+so segments never cost an animal strides it needs.
 So each animal gets MAX_SECONDS if its clips have that much cruising; animals
 with less than MIN_SECONDS are flagged.
 Bouts marked 'skipped' in step_tracking_plan.csv (e.g. the legs could not be seen)
@@ -241,6 +243,15 @@ def segments(start, end, period, segment_strides=SEGMENT_STRIDES, gap_strides=GA
         t += length + gap
     return parts
 
+def gaps(start, end, parts):
+    ''' the stretches of a bout between (and after) its segments, at least MIN_PIECE seconds long '''
+    out, t = [], start
+    for s, e in list(parts) + [(end, end)]:
+        if s - t >= MIN_PIECE:
+            out.append((round(t, 3), round(s, 3)))
+        t = max(t, e)
+    return out
+
 def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS, skipped=None, period=None):
     '''
     returns {individual: {'bouts': [entries], 'total': seconds planned or tracked,
@@ -295,7 +306,10 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                 parts = segments(s, e, period)
                 if len(parts) == 1 and any(s < high and e > low for low, high in tracked_ranges):
                     continue  # (part of) this bout is tracked already
-                for ps, pe in parts:
+                pieces = [(ps, pe, False) for ps, pe in parts]
+                if len(parts) > 1:
+                    pieces += [(ps, pe, True) for ps, pe in gaps(s, e, parts)]
+                for ps, pe, is_gap in pieces:
                     if any(ps < high and pe > low for low, high in tracked_ranges):
                         continue  # this segment (or the bout around it) is tracked already
                     if (os.path.basename(info['clip']), round(ps, 3)) in skipped:
@@ -303,6 +317,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                         continue
                     c = entry(info, ps, pe, boutText((s, e)), 'to do')
                     c['segment_of'] = (info['clip'], s) if len(parts) > 1 else None
+                    c['gap'] = is_gap
                     candidates.append(c)
 
         # the animal's average speed while moving: every frame of all its clips in which it is
@@ -325,7 +340,12 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
             key = c.get('segment_of') or id(c)
             c['round'] = seen.get(key, 0)
             seen[key] = c['round'] + 1
-        candidates.sort(key=lambda c: c['round'])  # stable: keeps the speed order within a round
+        # gaps between segments only when the animal needs them: after every segment
+        enough_without_gaps = sum(b['duration'] for b in tracked) + \
+            sum(c['duration'] for c in candidates if not c.get('gap')) >= min_seconds
+        if enough_without_gaps:
+            candidates = [c for c in candidates if not c.get('gap')]
+        candidates.sort(key=lambda c: (bool(c.get('gap')), c['round']))  # stable: speed order within a round
 
         total = sum(b['duration'] for b in tracked)
         chosen = []
@@ -345,7 +365,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
 
         bouts = sorted(tracked + chosen + passed_over, key=lambda b: (b['clip'], b['start']))
         for b in bouts:
-            for key in ('info', 'segment_of', 'round'):
+            for key in ('info', 'segment_of', 'round', 'gap'):
                 b.pop(key, None)
         plan[animal] = {'bouts': bouts, 'total': round(total, 2), 'available': round(available, 2), 'speed': average,
                         'clips': len(clips_by_animal[animal])}
