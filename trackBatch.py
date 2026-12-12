@@ -46,10 +46,31 @@ def clipStatus(movie_file):
     '''
     What has been done for this clip, from the sheets in its excel file.
     Reads only the sheet names (and two small pieces), so it is fast.
+    'steps' counts only steptracking sheets of bouts that are not skipped in the
+    step tracking plan: a clip whose tracked bouts are all skipped has no steps to analyze.
     '''
+    status = dict(excelStatus(movie_file))
+    skipped = skippedSheets()
+    clip = os.path.basename(movie_file)
+    status['steps'] = any((clip, s) not in skipped for s in status.get('step_sheets', []))
+    return status
+
+_skipped_cache = {}
+
+def skippedSheets():
+    ''' (clip, sheet) of skipped bouts in the step tracking plan, re-read only when the plan changes '''
+    plan = cruiseSummaries.PLAN_FILE
+    mtime = os.path.getmtime(plan) if os.path.exists(plan) else None
+    if _skipped_cache.get('mtime', 'none') != mtime:
+        _skipped_cache['mtime'] = mtime
+        _skipped_cache['sheets'] = cruiseSummaries.skippedSheets() if mtime is not None else set()
+    return _skipped_cache['sheets']
+
+def excelStatus(movie_file):
+    ''' what has been done for this clip, from its excel file only (cached until the file changes) '''
     excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
     status = {'excel': False, 'tracked': False, 'analyzed': False, 'measured': False,
-              'steps': False, 'steps_analyzed': False}
+              'steps': False, 'steps_analyzed': False, 'step_sheets': []}
     if not os.path.exists(excel_file):
         return status
     mtime = os.path.getmtime(excel_file)
@@ -71,7 +92,7 @@ def clipStatus(movie_file):
                         status['measured'] = float(row[1]) > 0
                     except (TypeError, ValueError):
                         pass
-        status['steps'] = any(s.startswith('steptracking') for s in sheets)
+        status['step_sheets'] = [s for s in sheets if s.startswith('steptracking')]
         status['steps_analyzed'] = 'step_timing' in sheets
         wb.close()
     except Exception:
