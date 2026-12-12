@@ -911,11 +911,31 @@ class FrameStepper:
         cv2.waitKey(1)
         return self.feet
 
+def sheetSpan(excel_file, name):
+    '''
+    (first, last) time of the marks in a steptracking sheet; if it has no marks yet,
+    the whole seconds in its name. None if neither can be read.
+    '''
+    df = loadSheet(excel_file, name)
+    marks = []
+    if df is not None and 'times' in df.columns:
+        marks = [float(x) for t in df['times'].dropna() for x in str(t).split()]
+    if marks:
+        return min(marks), max(marks)
+    try:
+        a, b = [float(x) for x in name.split('_', 1)[1].split('-')]
+    except ValueError:
+        return None
+    return a, b
+
 def existingSheet(excel_file, start, end, sheet):
     '''
-    If this bout has no sheet yet but an existing steptracking sheet overlaps it (for example
+    If this bout has no sheet yet but an existing steptracking sheet covers it (for example
     after the cruise bouts were redefined, which can change the whole seconds in the name),
     use that sheet, and widen the window so all of its marks can be seen.
+    "Covers" is judged from the times of the marks in the sheet, not from its name: at least
+    half of this bout must lie within the marked span. A sheet for a neighbouring bout (e.g.
+    steptracking_0-3 when this bout is 3.7-7.0 s) is not reused.
     Returns (start, end, sheet).
     '''
     try:
@@ -924,23 +944,20 @@ def existingSheet(excel_file, start, end, sheet):
         return start, end, sheet
     if sheet in names:
         return start, end, sheet
-    best, best_overlap = None, 0
+    best, best_overlap, best_span = None, 0, None
     for name in names:
         if not name.startswith('steptracking_'):
             continue
-        try:
-            a, b = [float(x) for x in name.split('_', 1)[1].split('-')]
-        except ValueError:
+        span = sheetSpan(excel_file, name)
+        if span is None:
             continue
-        overlap = min(end, b + 1) - max(start, a)
+        overlap = min(end, span[1]) - max(start, span[0])
         if overlap > best_overlap:
-            best, best_overlap = name, overlap
-    if best is None:
+            best, best_overlap, best_span = name, overlap, span
+    if best is None or best_overlap < 0.5 * (end - start):
         return start, end, sheet
-    marks = [float(x) for t in loadSheet(excel_file, best)['times'].dropna() for x in str(t).split()]
-    if marks:
-        start, end = min(start, min(marks)), max(end, max(marks))
-    print('... using the existing sheet ' + best + ' (it overlaps this bout); window ' +
+    start, end = min(start, best_span[0]), max(end, best_span[1])
+    print('... using the existing sheet ' + best + ' (it covers this bout); window ' +
           str(round(start, 3)) + '-' + str(round(end, 3)) + ' s')
     return start, end, best
 
