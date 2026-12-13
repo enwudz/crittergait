@@ -2,11 +2,19 @@
 # -*- coding: utf-8 -*-
 """
 Measure the rear (4th pair) legs: their length, how far apart they are inserted, and the
-angle between them, from one still frame of each clip with step tracking.
+angle between them, from one to three still frames of each clip with step tracking.
+
+How many frames: 3 when the animal (the clip name up to the first _, e.g. 20260627-s04-t04)
+has fewer than 3 other clips with leg measures in this folder, else 1. A single frame is
+noisy, so animals with few clips get more frames. If the clip has fewer frames with both
+rear legs in stance, it stops when they run out.
 
 usage:
     python legMeasure.py                 every clip here with step tracking and no leg measures yet
     python legMeasure.py clip.mp4        one clip (measure it again if it was done before)
+    python legMeasure.py more            add frames to measured clips of animals with fewer than 3
+                                         measured clips, until each such clip has 3 frames
+                                         (the frames already there are kept)
     python legMeasure.py summary         collect the measures of all clips here -> leg_measures.csv
 
 The frame: the animal is shown rotated head-up and zoomed in on its rear end. It starts
@@ -25,10 +33,15 @@ keys:
     r  redo the last leg (or point)   m  this leg / point cannot be seen: skip it
     n / p   next / previous frame with both rear legs in stance
     right / left arrow   next / previous frame       z  zoom
-    Return or space   save, and go to the next clip
-    k  skip this clip (nothing saved)      q / Esc  quit
+    Return or space   keep this frame and go to the next one (or save, after the last frame)
+    f  finish now: save the frames kept so far, go to the next clip
+    k  skip this clip (nothing saved)      q / Esc  quit (frames kept so far are saved)
 
-Saved in the clip's excel file, sheet leg_measures: the clicked points (movie pixels) and
+Saved in the clip's excel file, sheet leg_measures. Columns: measure; value = the median
+over the frames (for the clicked points, frame and time: the first frame); frame 1, frame 2 ...
+= each frame's own values. Older clips have only measure and value (one frame). Rows:
+  frames measured
+  the clicked points (movie pixels) and
   leg 4 length, left / right / mean (pixels, um, body lengths)
   base separation: distance between the two leg bases
   tip separation: distance between the two leg tips
@@ -37,7 +50,8 @@ Saved in the clip's excel file, sheet leg_measures: the clicked points (movie pi
       between the leg bases), degrees, outward positive
   base to rear end: how far in front of the rear end of the body the legs are inserted
       (from the midpoint of the two bases, along the body axis)
-A picture of the frame with the clicks is saved in leg_measures/ for checking.
+A picture of each frame with the clicks is saved in leg_measures/ for checking
+(clip_legs.png, then clip_legs_f2.png ...).
 Body length = the manual length if there is one, else the tracked length.
 """
 
@@ -64,6 +78,9 @@ ZOOMS = [0.5, 0.35, 0.25, 0.8]  # height of the view, in body lengths (z cycles 
 SEPARATION = 0.5             # seconds between the frames n / p offer
 REAR_SHIFT = 0.42             # view centre: this many body lengths behind the tracked centre
 SHEET = 'leg_measures'
+FEW_CLIPS = 3                 # an animal with fewer measured clips than this ...
+FRAMES_FEW_CLIPS = 3          # ... gets this many frames per clip
+FRAMES_OTHERWISE = 1
 FOLDER = 'leg_measures'
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 DARK = (40, 40, 40)
@@ -167,15 +184,22 @@ def measures(points, bearing, body_length, scale):
 
 class LegMeasurer:
 
-    def __init__(self, movie_file, excel_file, candidates, pathtracking, path_stats):
+    def __init__(self, movie_file, excel_file, candidates, pathtracking, path_stats, wanted=1, previous=()):
         self.movie_file = movie_file
+        self.wanted = max(1, int(wanted))  # frames to measure in this clip
+        self.kept = []          # frames done: (frame index, {name: (x, y)}, picture with the clicks)
         self.excel_file = excel_file
         self.candidates = candidates
         self.times = pathtracking['times'].values.astype(float)
         last = len(self.times) - 1
         self.centers, self.angles, self.body_length = viewGeometry(pathtracking, path_stats, 0, last)
+        self.previous = [int(k) for k in previous]  # frames measured before (more): not offered again
         self.position = candidates[0] if candidates else 0
         self.candidate_index = 0
+        if self.previous and candidates:
+            fresh = [i for i, k in enumerate(candidates) if self.isFresh(k, [])]
+            self.candidate_index = fresh[0] if fresh else 0
+            self.position = candidates[self.candidate_index]
         self.zoom_index = 0
         self.clicks = {}        # name -> (x, y) in movie pixels, or (nan, nan) if it cannot be seen
         self.window = 'legMeasure: ' + os.path.basename(movie_file)
@@ -258,14 +282,20 @@ class LegMeasurer:
         k = self.ui
         banner = np.full((int(self.banner_height * k), w, 3), 255, np.uint8)
         name, text = self.nextPoint()
+        last = len(self.kept) + 1 >= self.wanted or self.nextCandidate() is None
         title = ('{}: {}'.format(self.stepNumber(), text) if name else
-                 'all done: Return / space = save and next clip   (r = redo the last one)')
+                 'all done: Return / space = {}   (r = redo the last one)'.format(
+                     'save and next clip' if last else 'keep this frame, go to the next one'))
+        if self.wanted > 1 or self.previous:
+            title = 'frame {} of {}{}   '.format(len(self.kept) + 1, self.wanted,
+                                             ' more' if self.previous else '') + title
         color = COLORS[[n for n, _ in POINTS].index(name)] if name else DARK
         cv2.putText(banner, title, (int(14 * k), int(44 * k)), FONT, 0.9 * k, color,
                     max(1, int(2 * k)), cv2.LINE_AA)
         info = 'frame {}  {:.2f} s   ({} of {} frames with both rear legs in stance)'.format(
             self.position + 1, self.times[self.position], self.candidate_index + 1, len(self.candidates))
-        keys = 'r redo   m cannot see it   n / p other frame   arrows 1 frame   z zoom   k skip clip   q quit'
+        keys = 'r redo   m cannot see it   n / p other frame   arrows 1 frame   z zoom   ' + \
+            ('f finish now   ' if self.kept else '') + 'k skip clip   q quit'
         for i, line in enumerate([info, keys]):
             cv2.putText(banner, line, (int(14 * k), int((90 + 34 * i) * k)), FONT, 0.7 * k, DARK, max(1, int(2 * k)),
                         cv2.LINE_AA)
@@ -296,8 +326,26 @@ class LegMeasurer:
     def goTo(self, k):
         self.position = int(np.clip(k, 0, len(self.times) - 1))
 
+    def nextCandidate(self):
+        ''' index (into candidates) of the next stance frame not measured yet, or None '''
+        for step in range(1, len(self.candidates) + 1):
+            i = (self.candidate_index + step) % len(self.candidates)
+            if self.isFresh(self.candidates[i], [self.position]):
+                return i
+        return None
+
+    def isFresh(self, k, also):
+        ''' frame k is at least SEPARATION s from the frames measured already '''
+        used = [j for j, _, _ in self.kept] + self.previous + list(also)
+        return all(0 <= j < len(self.times) and abs(self.times[k] - self.times[j]) >= SEPARATION
+                   for j in used if 0 <= j < len(self.times))
+
+    def keep(self):
+        ''' keep the clicks of this frame '''
+        self.kept.append((self.position, dict(self.clicks), self.view()))
+
     def run(self):
-        ''' returns ('save', points, frame) / ('skip', ...) / ('quit', ...) '''
+        ''' returns 'save', 'skip' or 'quit'; the frames done are in self.kept '''
         cv2.namedWindow(self.window)
         placeWindow(self.window)
         cv2.setMouseCallback(self.window, self.onMouse)
@@ -308,6 +356,17 @@ class LegMeasurer:
                 continue
             char = chr(key) if 0 < key < 256 else ''
             if char in ['\r', '\n', ' '] and self.nextPoint()[0] is None:
+                self.dragging = None
+                self.keep()
+                following = self.nextCandidate() if self.candidates else None
+                if len(self.kept) >= self.wanted or following is None:
+                    result = 'save'
+                    break
+                self.candidate_index = following
+                self.goTo(self.candidates[following])
+            elif char == 'f' and (self.kept or self.nextPoint()[0] is None):
+                if self.nextPoint()[0] is None:  # this frame is done too
+                    self.keep()
                 result = 'save'
                 break
             if char in ['r', 'x']:
@@ -347,28 +406,73 @@ def bodyLength(path_stats, pathtracking):
             return value, key.split(' (')[0]
     return float(np.nanmedian(pathtracking['lengths'].values)), 'tracked length'
 
-def save(movie_file, excel_file, stepper, path_stats, pathtracking):
-    k = stepper.position
+def frameRows(k, clicks, stepper, body_length, source, scale):
+    ''' [(measure, value)] for one frame '''
+    bearing = float(stepper.angles[k])
+    rows = [('frame', k), ('time (s)', round(float(stepper.times[k]), 3)),
+            ('body length (pixels)', body_length), ('body length from', source),
+            ('scale (pixels per mm)', scale), ('body bearing (degrees)', bearing)]
+    for name, _ in POINTS:
+        x, y = clicks.get(name, (np.nan, np.nan))
+        rows += [(name + ' x', x), (name + ' y', y)]
+    return rows + list(measures(clicks, bearing, body_length, scale).items())
+
+def isMeasure(name):
+    ''' a measure (its value column is the median over the frames), not a point or the frame '''
+    return name.endswith(')') and not name.startswith(('frame', 'time', 'body length', 'scale', 'body bearing'))
+
+def existingFrames(excel_file):
+    ''' [[(measure, value)] for each frame] already in the clip's leg_measures sheet '''
+    try:
+        df = pd.read_excel(excel_file, sheet_name=SHEET)
+    except Exception:
+        return []
+    df = df[df['measure'] != 'frames measured']
+    columns = [c for c in df.columns if str(c).startswith('frame ')] or ['value']
+    return [list(zip(df['measure'], df[c])) for c in columns]
+
+def save(movie_file, excel_file, stepper, path_stats, pathtracking, add=False):
+    '''
+    the frames in stepper.kept -> sheet leg_measures (see the top of this file); add: keep the
+    frames already there (their old sheet is first copied to leg_measures/..._before_add_<date>.csv)
+    '''
     body_length, source = bodyLength(path_stats, pathtracking)
     try:
         scale = float(path_stats.get('scale', np.nan))
     except (TypeError, ValueError):
         scale = np.nan
-    rows = [('frame', k), ('time (s)', round(float(stepper.times[k]), 3)),
-            ('body length (pixels)', body_length), ('body length from', source),
-            ('scale (pixels per mm)', scale), ('body bearing (degrees)', float(stepper.angles[k]))]
-    for name, _ in POINTS:
-        x, y = stepper.clicks.get(name, (np.nan, np.nan))
-        rows += [(name + ' x', x), (name + ' y', y)]
-    rows += list(measures(stepper.clicks, float(stepper.angles[k]), body_length, scale).items())
-    df = pd.DataFrame(rows, columns=['measure', 'value'])
+    frames = [frameRows(k, clicks, stepper, body_length, source, scale) for k, clicks, _ in stepper.kept]
+    stem = os.path.splitext(os.path.basename(movie_file))[0]
+    os.makedirs(FOLDER, exist_ok=True)
+    before = existingFrames(excel_file) if add else []
+    if before:
+        pd.read_excel(excel_file, sheet_name=SHEET).to_csv(os.path.join(
+            FOLDER, '{}_leg_measures_before_add_{}.csv'.format(stem, pd.Timestamp.now().strftime('%Y%m%d_%H%M'))),
+            index=False)
+        names = [name for name, _ in frames[0]]
+        frames = [[(name, dict(rows).get(name, np.nan)) for name in names] for rows in before] + frames
+    names = [name for name, _ in frames[0]]
+    df = pd.DataFrame({'measure': ['frames measured'] + names})
+    columns = {}
+    for i, rows in enumerate(frames):
+        columns['frame {}'.format(i + 1)] = [np.nan] + [value for _, value in rows]
+    values = []
+    for j, name in enumerate(names):
+        here = [rows[j][1] for rows in frames]
+        numbers = pd.to_numeric(pd.Series(here), errors='coerce').values.astype(float)
+        if isMeasure(name) and np.isfinite(numbers).any():
+            values.append(float(np.nanmedian(numbers)))
+        else:
+            values.append(here[0])
+    df['value'] = [len(frames)] + values
+    for column, column_values in columns.items():
+        df[column] = column_values
     with gaitFunctions.excelWriter(excel_file, engine='openpyxl', mode='a', if_sheet_exists='replace') as writer:
         df.to_excel(writer, index=False, sheet_name=SHEET)
-    # a picture for checking
-    os.makedirs(FOLDER, exist_ok=True)
-    picture = stepper.view()
-    if picture is not None:
-        cv2.imwrite(os.path.join(FOLDER, os.path.splitext(os.path.basename(movie_file))[0] + '_legs.png'), picture)
+    # a picture of each frame, for checking
+    for i, (_, _, picture) in enumerate(stepper.kept, start=len(before)):
+        if picture is not None:
+            cv2.imwrite(os.path.join(FOLDER, stem + ('_legs.png' if i == 0 else '_legs_f{}.png'.format(i + 1))), picture)
     return df
 
 def measured(excel_file):
@@ -376,6 +480,23 @@ def measured(excel_file):
         return SHEET in pd.ExcelFile(excel_file).sheet_names
     except Exception:
         return False
+
+def animalOf(path):
+    ''' the animal: the clip name up to the first _ (e.g. 20260627-s04-t04) '''
+    return os.path.splitext(os.path.basename(path))[0].split('_')[0]
+
+def measuredClips(excel_file):
+    ''' the other clips of this clip's animal, in the same folder, that have leg measures '''
+    folder = os.path.dirname(excel_file) or '.'
+    animal = animalOf(excel_file)
+    return [f for f in sorted(glob.glob(os.path.join(folder, glob.escape(animal) + '*.xlsx')))
+            if animalOf(f) == animal and os.path.basename(f) != os.path.basename(excel_file)
+            and not os.path.basename(f).startswith('~$') and measured(f)]
+
+def framesWanted(excel_file):
+    ''' how many frames to measure in this clip, and how many other clips of the animal are measured '''
+    others = len(measuredClips(excel_file))
+    return (FRAMES_FEW_CLIPS if others < FEW_CLIPS else FRAMES_OTHERWISE), others
 
 #### combining clips (combineClips) ############################################
 
@@ -406,13 +527,28 @@ def readMeasures(excel_file):
         number = pd.to_numeric(v, errors='coerce')
         return v if pd.isna(number) and isinstance(v, str) else number
     values = {m: value(v) for m, v in zip(df['measure'], df['value'])}
-    # the measures again from the clicked points, so changes in how they are calculated apply to old clips
-    points = {name: (values.get(name + ' x', np.nan), values.get(name + ' y', np.nan)) for name, _ in POINTS}
-    try:
-        values.update(measures(points, float(values['body bearing (degrees)']), float(values['body length (pixels)']),
-                               float(values.get('scale (pixels per mm)', np.nan))))
-    except (KeyError, TypeError, ValueError):
-        pass
+    # the measures again from the clicked points of each frame, so changes in how they are
+    # calculated apply to old clips; then the median over the frames
+    frame_columns = [c for c in df.columns if str(c).startswith('frame ')] or ['value']
+    per_frame = []
+    for column in frame_columns:
+        here = {m: value(v) for m, v in zip(df['measure'], df[column])}
+        points = {name: (here.get(name + ' x', np.nan), here.get(name + ' y', np.nan)) for name, _ in POINTS}
+        try:
+            per_frame.append(measures(points, float(here['body bearing (degrees)']),
+                                      float(values['body length (pixels)']),
+                                      float(values.get('scale (pixels per mm)', np.nan))))
+        except (KeyError, TypeError, ValueError):
+            pass
+        for name, _ in POINTS:  # a point counts as measured if it was seen in any frame
+            for xy in [' x', ' y']:
+                if not np.isfinite(pd.to_numeric(values.get(name + xy), errors='coerce')):
+                    values[name + xy] = here.get(name + xy, np.nan)
+    if per_frame:
+        for m in per_frame[0]:
+            numbers = np.array([f[m] for f in per_frame], dtype=float)
+            values[m] = float(np.nanmedian(numbers)) if np.isfinite(numbers).any() else np.nan
+    values['frames measured'] = len(per_frame) if per_frame else 1
     return values
 
 def combineMeasures(clips):
@@ -470,6 +606,7 @@ def combineMeasures(clips):
                and not c.startswith(('frame', 'time', 'scale', 'body bearing'))]
     per_animal = per_clip.groupby('individual')[numeric].mean().reset_index()
     per_animal.insert(1, 'clips measured', per_clip.groupby('individual').size().values)
+    per_animal.insert(2, 'frames measured', per_clip.groupby('individual')['frames measured'].sum().values)
     clip_flags = per_clip[per_clip['flags'] != ''].groupby('individual').size()
     animal_flags = [[] for _ in range(len(per_animal))]
     for i, uid in enumerate(per_animal.individual):
@@ -495,8 +632,11 @@ def combineMeasures(clips):
 
 #### main ######################################################################
 
-def measureClip(movie_file):
-    ''' returns 'save', 'skip', 'quit' or 'no data' '''
+def measureClip(movie_file, add=False):
+    '''
+    returns 'save', 'skip', 'quit' or 'no data'. add: keep the frames already measured and
+    add frames until the clip has FRAMES_FEW_CLIPS
+    '''
     excel_exists, excel_file = gaitFunctions.checkForExcel(movie_file)
     if not excel_exists:
         return 'no data'
@@ -509,17 +649,33 @@ def measureClip(movie_file):
     candidates = stanceFrames(excel_file, times)
     if not candidates:
         print(movie_file + ': no frame with both rear legs in stance in the step tracking; starting at the first frame')
-    stepper = LegMeasurer(movie_file, excel_file, candidates, pathtracking, path_stats)
+    previous = []
+    if add:
+        before = existingFrames(excel_file)
+        previous = [int(f) for f in (pd.to_numeric(dict(rows).get('frame'), errors='coerce') for rows in before)
+                    if np.isfinite(f)]
+        wanted = FRAMES_FEW_CLIPS - len(before)
+        if wanted <= 0:
+            print('{}: {} frames measured already'.format(os.path.basename(movie_file), len(before)))
+            return 'no data'
+        print('{}: {} frame{} measured already, adding {}'.format(
+            os.path.basename(movie_file), len(before), '' if len(before) == 1 else 's', wanted))
+    else:
+        wanted, others = framesWanted(excel_file)
+        print('{}: {} other clip{} of this animal measured, so {} frame{} here'.format(
+            os.path.basename(movie_file), others, '' if others == 1 else 's', wanted, '' if wanted == 1 else 's'))
+    stepper = LegMeasurer(movie_file, excel_file, candidates, pathtracking, path_stats, wanted, previous)
     if stepper.centers is None:
         print(movie_file + ': no tracked position, skipped')
         return 'no data'
     result = stepper.run()
-    if result == 'save':
-        df = save(movie_file, excel_file, stepper, path_stats, pathtracking)
+    if result in ['save', 'quit'] and stepper.kept:
+        df = save(movie_file, excel_file, stepper, path_stats, pathtracking, add)
         values = dict(zip(df.measure, df.value))
-        print('{}: L4 {:.0f} um, R4 {:.0f} um, bases {:.0f} um apart, {:.0f} degrees between the legs'.format(
-            os.path.basename(movie_file), values['L4 length (um)'], values['R4 length (um)'],
-            values['base separation (um)'], values['angle between legs (degrees)']))
+        print('{}: {} new frame{}; L4 {:.0f} um, R4 {:.0f} um, bases {:.0f} um apart, {:.0f} degrees between the legs'
+              .format(os.path.basename(movie_file), len(stepper.kept), '' if len(stepper.kept) == 1 else 's',
+                      values['L4 length (um)'], values['R4 length (um)'], values['base separation (um)'],
+                      values['angle between legs (degrees)']))
     return result
 
 def clipsWithSteps():
@@ -554,9 +710,34 @@ def summary(file_name='leg_measures.csv'):
     print('Saved in ' + file_name)
     return table
 
+def clipsNeedingMore():
+    ''' measured clips (with step tracking) of animals with fewer than FEW_CLIPS measured clips,
+    that have fewer than FRAMES_FEW_CLIPS frames '''
+    measured_clips = [m for m in clipsWithSteps() if measured(os.path.splitext(m)[0] + '.xlsx')]
+    per_animal = {}
+    for m in measured_clips:
+        per_animal.setdefault(animalOf(m), []).append(m)
+    out = []
+    for animal, clips in sorted(per_animal.items()):
+        if len(clips) < FEW_CLIPS:
+            out += [(m, len(existingFrames(os.path.splitext(m)[0] + '.xlsx'))) for m in clips]
+    return [(m, n) for m, n in out if n < FRAMES_FEW_CLIPS]
+
+def more():
+    clips = clipsNeedingMore()
+    print('{} clips of animals with fewer than {} measured clips need more frames:'.format(len(clips), FEW_CLIPS))
+    for m, n in clips:
+        print('  {}  ({} frame{} now)'.format(m, n, '' if n == 1 else 's'))
+    for m, _ in clips:
+        if measureClip(m, add=True) == 'quit':
+            break
+
 def main(args):
     if args and args[0] == 'summary':
         summary()
+        return
+    if args and args[0] == 'more':
+        more()
         return
     if args:
         measureClip(args[0])
