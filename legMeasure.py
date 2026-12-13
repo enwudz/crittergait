@@ -15,6 +15,12 @@ usage:
     python legMeasure.py more            add frames to measured clips of animals with fewer than 3
                                          measured clips, until each such clip has 3 frames
                                          (the frames already there are kept)
+    python legMeasure.py redo 2024       measure again, from scratch, every measured clip whose name starts
+                                         with 2024 (any start works: a date, an animal ...), 3 frames each
+                                         (redo 2024 2 = 2 frames). The old sheet is kept as
+                                         leg_measures/<clip>_leg_measures_before_redo_<date>.csv and the old
+                                         pictures are renamed ..._before_redo_<date>.png. Clips already redone
+                                         are skipped, so you can quit (q) and pick up where you left off.
     python legMeasure.py summary         collect the measures of all clips here -> leg_measures.csv
 
 The frame: the animal is shown rotated head-up and zoomed in on its rear end. It starts
@@ -632,10 +638,29 @@ def combineMeasures(clips):
 
 #### main ######################################################################
 
-def measureClip(movie_file, add=False):
+def setAsideOld(movie_file, excel_file):
+    ''' before a redo: the old sheet -> leg_measures/<clip>_leg_measures_before_redo_<date>.csv,
+    the old pictures -> ..._before_redo_<date>.png '''
+    stem = os.path.splitext(os.path.basename(movie_file))[0]
+    tag = 'before_redo_' + pd.Timestamp.now().strftime('%Y%m%d_%H%M')
+    os.makedirs(FOLDER, exist_ok=True)
+    if measured(excel_file):
+        pd.read_excel(excel_file, sheet_name=SHEET).to_csv(
+            os.path.join(FOLDER, '{}_leg_measures_{}.csv'.format(stem, tag)), index=False)
+    for picture in glob.glob(os.path.join(FOLDER, glob.escape(stem) + '_legs*.png')):
+        name = os.path.basename(picture)
+        if 'before_redo' not in name:
+            os.rename(picture, os.path.join(FOLDER, name[:-4] + '_' + tag + '.png'))
+
+def redone(movie_file):
+    stem = os.path.splitext(os.path.basename(movie_file))[0]
+    return bool(glob.glob(os.path.join(FOLDER, glob.escape(stem) + '_leg_measures_before_redo_*.csv')))
+
+def measureClip(movie_file, add=False, frames=None):
     '''
     returns 'save', 'skip', 'quit' or 'no data'. add: keep the frames already measured and
-    add frames until the clip has FRAMES_FEW_CLIPS
+    add frames until the clip has FRAMES_FEW_CLIPS. frames: a redo, from scratch, with this
+    many frames (the old sheet and pictures are set aside first, only if something is saved)
     '''
     excel_exists, excel_file = gaitFunctions.checkForExcel(movie_file)
     if not excel_exists:
@@ -660,6 +685,10 @@ def measureClip(movie_file, add=False):
             return 'no data'
         print('{}: {} frame{} measured already, adding {}'.format(
             os.path.basename(movie_file), len(before), '' if len(before) == 1 else 's', wanted))
+    elif frames:
+        wanted = frames
+        print('{}: measuring again from scratch, {} frame{}'.format(
+            os.path.basename(movie_file), wanted, '' if wanted == 1 else 's'))
     else:
         wanted, others = framesWanted(excel_file)
         print('{}: {} other clip{} of this animal measured, so {} frame{} here'.format(
@@ -670,6 +699,8 @@ def measureClip(movie_file, add=False):
         return 'no data'
     result = stepper.run()
     if result in ['save', 'quit'] and stepper.kept:
+        if frames:
+            setAsideOld(movie_file, excel_file)
         df = save(movie_file, excel_file, stepper, path_stats, pathtracking, add)
         values = dict(zip(df.measure, df.value))
         print('{}: {} new frame{}; L4 {:.0f} um, R4 {:.0f} um, bases {:.0f} um apart, {:.0f} degrees between the legs'
@@ -732,12 +763,29 @@ def more():
         if measureClip(m, add=True) == 'quit':
             break
 
+def redo(prefix, frames=FRAMES_FEW_CLIPS):
+    clips = [m for m in clipsWithSteps() if os.path.basename(m).startswith(prefix)
+             and measured(os.path.splitext(m)[0] + '.xlsx')]
+    todo = [m for m in clips if not redone(m)]
+    print('{} measured clips start with {}: {} redone already, {} to do ({} frame{} each)'.format(
+        len(clips), prefix, len(clips) - len(todo), len(todo), frames, '' if frames == 1 else 's'))
+    print('Pick frames where both rear legs are stretched out and clearly visible (n / p to look).')
+    for m in todo:
+        if measureClip(m, frames=frames) == 'quit':
+            break
+
 def main(args):
     if args and args[0] == 'summary':
         summary()
         return
     if args and args[0] == 'more':
         more()
+        return
+    if args and args[0] == 'redo':
+        if len(args) < 2:
+            print('usage: python legMeasure.py redo <start of the clip names, e.g. 2024> [frames]')
+            return
+        redo(args[1], int(args[2]) if len(args) > 2 else FRAMES_FEW_CLIPS)
         return
     if args:
         measureClip(args[0])
