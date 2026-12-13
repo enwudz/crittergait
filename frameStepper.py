@@ -1020,7 +1020,8 @@ def main(movie_file, resize=100, bout=None):
         try:
             import legMeasure
             if not legMeasure.measured(excel_file):
-                print('\nNo rear leg measures for this clip yet: starting legMeasure (k = skip for now)')
+                print('\nNo rear leg measures for this clip yet: starting legMeasure '
+                      '(3 frames if this animal has fewer than 3 measured clips, else 1; k = skip for now)')
                 legMeasure.measureClip(movie_file)
         except Exception as problem:  # the step tracking is saved already
             print('(legMeasure did not run: ' + str(problem) + ')')
