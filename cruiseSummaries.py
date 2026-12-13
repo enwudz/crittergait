@@ -12,8 +12,8 @@ gets up to MAX_STRIDES strides (at least MIN_STRIDES) of step tracking during cr
 usage:
     python cruiseSummaries.py               show the plan for the clips in this folder,
                                             and save it to step_tracking_plan.csv
-    python cruiseSummaries.py 18 35         the same, aiming for 18-35 strides per animal
-    python cruiseSummaries.py 18 35 s       the same, in seconds instead of strides
+    python cruiseSummaries.py 18 30         the same, aiming for 18-30 strides per animal
+    python cruiseSummaries.py 18 30 s       the same, in seconds instead of strides
 
 Strides, not seconds (Dec 2026): slow species step slowly, so the same number of seconds
 gives them fewer strides. The target in strides is turned into seconds for the folder:
@@ -68,7 +68,7 @@ import numpy as np
 
 ## PARAMETERS TO ADJUST
 MIN_STRIDES = 18   # step tracking during cruising: the least that is enough for an animal ...
-MAX_STRIDES = 35   # ... and the amount to aim for, when the cruising is there
+MAX_STRIDES = 30   # ... and the amount to aim for, when the cruising is there (Dec 2026: 30, ideally over 6-8 bouts)
 STRIDE_LENGTH = 0.28  # body lengths per stride, for an estimate before any steps are tracked
                       # (median of Milnesium, Ramazzottius and H. exemplaris, Dec 2026)
 MIN_SECONDS = 18   # the same in seconds, for plans made in seconds
