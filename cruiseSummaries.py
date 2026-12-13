@@ -39,6 +39,8 @@ from several clips. For each animal:
   3. in that order, whole bouts are added while they fit within MAX_SECONDS;
      a bout too long to fit gives just the part (MAX_SECONDS minus what is planned,
      at least MIN_PIECE seconds) whose speed is closest to the average
+Short pieces (Dec 2026): bouts, segments and gaps shorter than MIN_PIECE_STRIDES strides
+(and MIN_PIECE seconds) are left out; already tracked bouts still count.
 Segments (Dec 2026): a cruise bout longer than one segment plus one gap (SEGMENT_STRIDES +
 GAP_STRIDES strides, using the group stride period) is split into segments of SEGMENT_STRIDES
 strides with GAP_STRIDES strides between them; the gaps are not tracked. Segments are chosen
@@ -71,7 +73,11 @@ STRIDE_LENGTH = 0.28  # body lengths per stride, for an estimate before any step
                       # (median of Milnesium, Ramazzottius and H. exemplaris, Dec 2026)
 MIN_SECONDS = 18   # the same in seconds, for plans made in seconds
 MAX_SECONDS = 35
-MIN_PIECE = 3      # shortest part of a bout worth tracking (= shortest cruise bout)
+MIN_PIECE = 3      # shortest part of a bout worth tracking (= shortest cruise bout), in seconds ...
+MIN_PIECE_STRIDES = 3  # ... and in strides: with a stride period, pieces must also be at least this
+                       # many strides long (Dec 2026: a piece loses about one stride at each end, so a
+                       # 2-stride piece gives almost no heatmap offsets, wave-fit strides or PPC cycles).
+                       # Bouts and segments shorter than this are left out of the plan.
 SEGMENT_STRIDES = 4  # long cruise bouts are split into segments of about this many strides ...
 GAP_STRIDES = 5      # ... with about this many strides left untracked between segments
                      # (Dec 2026: strides far apart in one bout differ about as much as strides
@@ -226,11 +232,17 @@ def entry(info, start, end, bout, status, sheet=None):
 def boutText(bout):
     return str(bout[0]) + '-' + str(bout[1])
 
+def minPiece(period=None):
+    ''' shortest piece worth tracking, in seconds: MIN_PIECE, or MIN_PIECE_STRIDES strides if longer '''
+    if period is not None and np.isfinite(period) and period > 0:
+        return max(MIN_PIECE, MIN_PIECE_STRIDES * period)
+    return MIN_PIECE
+
 def segments(start, end, period, segment_strides=SEGMENT_STRIDES, gap_strides=GAP_STRIDES):
     '''
     a cruise bout as [(start, end)] segments of segment_strides strides with gap_strides strides
     between them; the whole bout if it is not longer than one segment plus one gap (or no period).
-    A last segment shorter than a full one is kept if it is at least MIN_PIECE seconds.
+    A last segment shorter than a full one is kept if it is at least minPiece(period) seconds.
     '''
     if period is None or not (np.isfinite(period) and period > 0) or segment_strides <= 0:
         return [(start, end)]
@@ -238,16 +250,16 @@ def segments(start, end, period, segment_strides=SEGMENT_STRIDES, gap_strides=GA
     if end - start <= length + gap:
         return [(start, end)]
     parts, t = [], start
-    while t + MIN_PIECE <= end + 1e-9:
+    while t + minPiece(period) <= end + 1e-9:
         parts.append((round(t, 3), round(min(t + length, end), 3)))
         t += length + gap
     return parts
 
-def gaps(start, end, parts):
-    ''' the stretches of a bout between (and after) its segments, at least MIN_PIECE seconds long '''
+def gaps(start, end, parts, min_piece=MIN_PIECE):
+    ''' the stretches of a bout between (and after) its segments, at least min_piece seconds long '''
     out, t = [], start
     for s, e in list(parts) + [(end, end)]:
-        if s - t >= MIN_PIECE:
+        if s - t >= min_piece:
             out.append((round(t, 3), round(s, 3)))
         t = max(t, e)
     return out
@@ -267,6 +279,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
         period = stridePeriod(movie_files)[0] if SEGMENT_STRIDES > 0 else np.nan
     if skipped is None:
         skipped = skippedBouts()
+    min_piece = minPiece(period)
     skipped_sheets = skippedSheets()  # skipped bouts that already have step marks
     saved_times = {(row['clip'], row['sheet']): (row['start'], row['end']) for row in loadPlan()}
     clips_by_animal = {}
@@ -308,8 +321,10 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                     continue  # (part of) this bout is tracked already
                 pieces = [(ps, pe, False) for ps, pe in parts]
                 if len(parts) > 1:
-                    pieces += [(ps, pe, True) for ps, pe in gaps(s, e, parts)]
+                    pieces += [(ps, pe, True) for ps, pe in gaps(s, e, parts, min_piece)]
                 for ps, pe, is_gap in pieces:
+                    if pe - ps < min_piece - 1e-6:
+                        continue  # too short to be worth tracking (MIN_PIECE_STRIDES)
                     if any(ps < high and pe > low for low, high in tracked_ranges):
                         continue  # this segment (or the bout around it) is tracked already
                     if (os.path.basename(info['clip']), round(ps, 3)) in skipped:
@@ -351,7 +366,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
         chosen = []
         for c in candidates:
             room = max_seconds - total
-            if room < MIN_PIECE:
+            if room < min_piece:
                 break
             if c['duration'] <= room:
                 pick = c
@@ -542,6 +557,7 @@ def main(low=MIN_STRIDES, high=MAX_STRIDES, unit='strides', save=True):
     plan = makePlan(min_seconds=min_seconds, max_seconds=max_seconds, period=period)
     if SEGMENT_STRIDES > 0:
         print('Long bouts split into segments of about {} strides, {} strides apart'.format(SEGMENT_STRIDES, GAP_STRIDES))
+    print('Pieces shorter than {:.1f} s ({} strides) left out'.format(minPiece(period), MIN_PIECE_STRIDES))
     printPlan(plan, min_seconds, max_seconds)
     if save and len(plan) > 0:
         savePlan(plan)
