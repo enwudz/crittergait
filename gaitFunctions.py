@@ -2414,7 +2414,7 @@ def sizeMismatch(tracked_length, expected_length):
 #### is this track obviously wrong? (analyzeTrack, trackBatch) ################
 # A track is FLAGGED (and trackBatch lists the clip for clickerTracker) if any of these is true.
 # Chosen from real clips (Dec 2026): 500 good Milnesium, Ramazzottius and Pseudechiniscus clips
-# had no frame jumps and body lengths within 3x of their folder's median; the bad exemplaris
+# had no frame jumps and body lengths within about 3x of their folder's median; the bad exemplaris
 # clips (tracking a speck of debris) were 16 pixels long instead of ~400 and jumped across the frame.
 FOLDER_SIZE_MISMATCH = 4.0   # tracked length more than 4x off the median of the other clips in the folder
 MIN_BODY_MM = 0.05           # no animal we film is shorter than 50 micrometers
