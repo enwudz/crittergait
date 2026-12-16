@@ -36,7 +36,11 @@ The number of legs comes from the species in the identity sheet: 2 for human or 
 
 ## The pipeline, in order
 
-The easiest way to run it is **trackBatch.py** (`python trackBatch.py` in the folder with your clips). Put new raw videos in that main folder too, not in `original_videos/`. Run the pipeline from the main folder, never from inside `original_videos/`, `video_archive/` or `tracking_in_progress/`: trackBatch, clipMarker and splitMovie now stop and offer to switch to the folder above if you start them in one of those. Its menu stays open until you press **q**:
+The easiest way to run it is **trackBatch.py** (`python trackBatch.py` in the folder with your clips).
+
+**Which folder?** Put new raw videos in a main folder (e.g. `videos_tardigrade/`). clipMarker is the only step that makes folders there: the clips go to `tracking_in_progress/`, and each raw video (with its Excel file) goes to `video_archive/` (by way of `original_videos/`). You can start trackBatch in the main folder or in the folder with the clips; it finds the other one and says which folders it is using:
+- steps **1, 2, t** (raw videos) work in the main folder (if you start in `tracking_in_progress/`, `original_videos/` or `video_archive/`, the folder above it);
+- steps **3–10, p, g** (clips) work in the folder you started in if it has clips (or a `step_tracking_plan.csv`), otherwise in `tracking_in_progress/` of the main folder. So a folder of clips such as `tracked_clips_otus/Milnesium/` works as before. Its menu stays open until you press **q**:
 
 - **The menu:** steps are grouped in three sections: **1** divide the original videos into clips, **2a** track motion in the clips (and look at it), **2b** track steps in cruise bouts (and look at them). Each shows how many clips are done (e.g. `2 of 4 done`), and the menu suggests the next step.
 - **Status:** **s** shows a table of every clip (tracked, analyzed, measured, steps, steps analyzed). `python trackBatch.py status` prints the same table and stops.
