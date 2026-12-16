@@ -21,6 +21,8 @@ usage:
 2. Check the clips one at a time. Each clip plays from its start to its end.
      Enter    the clip is OK: mark it checked, go to the next clip that is not checked
      [ ]      move the start / end of this clip to here
+     j        jump to the end of this clip (paused), to check that the background has not
+              moved and the animal is fully in view; j again jumps back to its start
      x        delete this clip (u = undo)        a   add a clip here (between clips)
 3. c cuts the clips (splitMovie): the video and its excel file go to original_videos/
    and then video_archive/, the clips go to tracking_in_progress/.
@@ -286,6 +288,7 @@ FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 HELP = ['CHECKING CLIPS',
         '  Enter     clip is OK: mark it checked, play the next clip not checked yet',
+        '  j         jump to the end of this clip (j again = back to its start)',
         '  [  ]      move the start / end of this clip to here',
         '  x         delete this clip          u   undo the last delete',
         '  a         add a clip starting here (between clips)',
@@ -417,7 +420,7 @@ class ClipMarker:
             s, e, checked = self.clips[here]
             title = 'CLIP ' + str(here + 1) + ' of ' + str(n) + ':  ' + ('checked' if checked else 'NOT CHECKED YET')
             color = GREEN if checked else ORANGE
-            hint = ('Enter = OK, go to next     [ ] = move start / end here     x = delete     h = all keys     q = quit'
+            hint = ('Enter = OK, go to next     j = jump to end / start     [ ] = move start / end here     x = delete     h = all keys     q = quit'
                     if not checked else 'n = next clip     [ ] = move start / end here     x = delete     c = cut clips     h = all keys     q = quit')
         else:
             title = 'between clips'
@@ -543,6 +546,8 @@ class ClipMarker:
             self.nextClip(1 if char == 'n' else -1)
         elif char == 'r' and self.current is not None:
             self.playClip(self.current)
+        elif char == 'j':
+            self.jumpStartEnd()
         elif char in ['[', ']']:
             self.moveEdge(char)
         elif char == 'x':
@@ -578,6 +583,28 @@ class ClipMarker:
         following = [j for j in not_checked if j > k] or not_checked
         self.message = 'clip ' + str(k + 1) + ' OK. Playing clip ' + str(following[0] + 1)
         self.playClip(following[0])
+
+    def jumpStartEnd(self):
+        '''
+        jump (paused) to the end of the clip, to check that the background has not moved
+        and the animal is still fully in view; if already at its end, jump back to its start
+        '''
+        k = self.clipAt(self.position)
+        if k is None:
+            k = self.current
+        if k is None or k >= len(self.clips):
+            self.message = 'no clip here: n / p go to a clip'
+            return
+        s, e = self.clips[k][:2]
+        if self.position == e:
+            self.goTo(s)
+            self.message = ('start of clip ' + str(k + 1) +
+                            ': j = end, space = play, r = replay, Enter = OK')
+        else:
+            self.goTo(e)
+            self.message = ('end of clip ' + str(k + 1) + ': background still? animal fully in view?' +
+                            '   j = back to start, Enter = OK, [ ] = move start / end, x = delete')
+        self.current = k
 
     def nextClip(self, direction):
         if not self.clips:
@@ -711,7 +738,7 @@ class ClipMarker:
                     k = self.clipAt(self.position)
                     if k is not None and not self.clips[k][2]:
                         self.message = ('end of clip ' + str(k + 1) +
-                                        ': Enter = OK, r = replay, [ ] = move start / end, x = delete')
+                                        ': Enter = OK, r = replay, j = jump to start, [ ] = move start / end, x = delete')
                 elif target >= self.num_frames:
                     self.playing = False
                 else:
