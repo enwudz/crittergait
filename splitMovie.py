@@ -239,6 +239,8 @@ def get_clips(clip_times, check=True):
 
 if __name__== "__main__":
 
+    if not gaitFunctions.checkWorkingFolder():
+        sys.exit()
     if len(sys.argv) > 1:
         excel_file = sys.argv[1]
     else:

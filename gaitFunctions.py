@@ -38,6 +38,34 @@ import shutil
 import tempfile
 import time as _time
 
+
+# folders the pipeline makes inside the main folder: never run the pipeline from inside one
+PIPELINE_FOLDERS = ['original_videos', 'video_archive', 'tracking_in_progress',
+                    'timestamped_videos', 'clip_marker_cache', 'measured_frames', 'cropped_images', 'plots']
+
+def checkWorkingFolder():
+    '''
+    The pipeline (trackBatch, clipMarker, splitMovie) runs from the main folder, the one that
+    holds original_videos/, video_archive/ and tracking_in_progress/. Started from inside one of
+    those folders, it would make a second set of them in there. If so, offer to switch to the
+    folder above. Returns True to go on (maybe in the folder above), False to stop.
+    '''
+    here = os.getcwd()
+    name = os.path.basename(here)
+    if name not in PIPELINE_FOLDERS:
+        return True
+    parent = os.path.dirname(here)
+    print('\n==> You are inside ' + name + '/, a folder the pipeline makes itself.')
+    print('    Run it from the folder above, ' + os.path.basename(parent) + '/, or it makes a')
+    print('    second set of original_videos/, video_archive/ and tracking_in_progress/ in here.')
+    answer = input('    Switch to ' + os.path.basename(parent) + '/ and go on? [y]/n: ').strip().lower()
+    if answer in ['', 'y', 'yes']:
+        os.chdir(parent)
+        print('    ... now in ' + parent + '\n')
+        return True
+    print('    Stopped. cd .. and run it again.\n')
+    return False
+
 def _moveIntoPlace(local_file, destination, attempts=6):
     '''
     copy a finished local file to destination in one go: copy next to it under a temporary
