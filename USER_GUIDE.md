@@ -85,6 +85,7 @@ In each still stretch, a suggested clip is a run of frames where the animal is i
 - The banner at the top says which clip you are on and whether it is **checked** (green) or **NOT CHECKED YET** (orange), with the keys you need right now. The video has a matching green or orange border while you are inside a clip, and no border between clips.
 - The timeline has two rows. **stage** (grey) shows when the background is moving. **clips** shows numbered clips: orange = not checked, green = checked, and a blue outline for the clip you are on. The red line is where you are now.
 - **Enter**: the clip is OK. It is marked checked and the next unchecked clip plays.
+- **j**: jump to the end of the clip (paused), without waiting for it to play. Use it right after **Enter** to check that the background has not moved and the animal is fully in view at the end. **j** again jumps back to the start (then **space** plays it, **r** replays it).
 - **[** and **]**: move the start or end of the clip to the current frame. (Use the arrow keys first: ← → one frame, ↓ ↑ one second.)
 - **x**: delete the clip (**u** = undo). **a**: add a clip starting here (between clips), then go to its end and press **]**.
 - **n / p**: next or previous clip. **r**: replay this clip. **space**: play or pause. **+ / -**: faster or slower. You can also click or drag on the timeline. **h**: show all the keys.
