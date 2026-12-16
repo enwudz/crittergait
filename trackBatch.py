@@ -8,6 +8,10 @@ Rewritten Nov 2026
 
 Run the steps of the tracking pipeline on many clips, from one menu.
 
+Start it in the main folder (raw videos) or in the folder with the clips:
+steps 1, 2 and t work in the main folder, the others in the folder with the clips
+(here if there are clips here, otherwise tracking_in_progress/). See setFolders().
+
 usage:
     python trackBatch.py           menu (stays open until you quit)
     python trackBatch.py status    print what has been done for each clip, then stop
@@ -36,7 +40,37 @@ from pathlib import Path
 
 import cruiseSummaries
 
+import contextlib
+import gaitFunctions
+
 LOG_FILE = 'trackBatch_log.txt'
+
+#### which folder each step works in ########################################
+# Steps 1, 2 and t (raw videos) work in the MAIN folder: the one with the raw videos, which
+# clipMarker fills with original_videos/, video_archive/ and tracking_in_progress/.
+# The other steps work in the CLIPS folder: tracking_in_progress/, or wherever there are clips.
+# trackBatch can be started in either folder; it finds the other one.
+
+MAIN_FOLDER = CLIPS_FOLDER = None
+
+def setFolders():
+    global MAIN_FOLDER, CLIPS_FOLDER, LOG_FILE
+    MAIN_FOLDER = gaitFunctions.mainFolder()
+    CLIPS_FOLDER = gaitFunctions.clipsFolder()
+    LOG_FILE = os.path.join(CLIPS_FOLDER, 'trackBatch_log.txt')
+
+def folderFor(step):
+    return MAIN_FOLDER if step[1] in ['clipMarker.py', 'splitMovie.py', 'timeStamper.py'] else CLIPS_FOLDER
+
+@contextlib.contextmanager
+def inFolder(folder):
+    ''' run the code inside the with-block in this folder, then come back '''
+    here = os.getcwd()
+    os.chdir(folder)
+    try:
+        yield
+    finally:
+        os.chdir(here)
 
 #### what has been done for each clip #######################################
 
@@ -162,6 +196,11 @@ def stepByKey(key):
 def stepCounts(step):
     ''' (files, number that still need this step and are ready for it) '''
     key, script, label, description, group, files_fn, done_key, needs_key = step
+    with inFolder(folderFor(step)):
+        return countSteps(step)
+
+def countSteps(step):
+    key, script, label, description, group, files_fn, done_key, needs_key = step
     files = files_fn()
     if script == 'plotClip.py':
         return files, None
@@ -188,20 +227,27 @@ def needsStep(movie_file, done_key, needs_key):
 #### menus ###################################################################
 
 def main():
-    print('\ntrackBatch: the tracking pipeline for the clips in ' + os.path.basename(os.getcwd()))
+    setFolders()
+    print('\ntrackBatch: the tracking pipeline')
+    print('  raw videos (steps 1, 2): ' + MAIN_FOLDER)
+    print('  clips (steps 3 - 10):    ' + CLIPS_FOLDER)
     while True:
         key = mainMenu()
         if key in ['q', 'quit', 'exit']:
             print('Bye!\n')
             return
         if key == 's':
-            printStatus()
+            with inFolder(CLIPS_FOLDER):
+                printStatus()
             continue
         step = stepByKey(key)
         if step is None:
             print('==> "' + key + '" is not on the menu')
             continue
-        runStep(step)
+        with inFolder(folderFor(step)):
+            runStep(step)
+        if step[1] in ['clipMarker.py', 'splitMovie.py']:
+            setFolders()  # tracking_in_progress/ may be new
 
 # steps to suggest next, in pipeline order (optional steps are left out)
 MAIN_PATH = ['clipMarker.py', 'splitMovie.py', 'autoTracker.py', 'cruiseSummaries.py', 'frameStepper.py', 'analyzeSteps.py']
@@ -219,24 +265,25 @@ def mainMenu():
             print('\n  ' + group + '\n  ' + '─' * (MENU_WIDTH - 2))
         if script == 'plotClip.py':  # looking at the results: set apart from the steps above
             print()
-        files, todo = stepCounts(step)
-        if script == 'plotClip.py':
-            ready = sum(clipStatus(f)[needs_key] for f in files)
-            note = (str(ready) + ' clips') if ready else ''
-        elif script == 'cruiseSummaries.py':
-            animals = len(set(row['individual'] for row in cruiseSummaries.loadPlan()))
-            note = ('plan: ' + str(animals) + ' animals') if animals else ('no plan yet' if todo else '')
-            if animals and todo:
-                note += ', ' + str(todo) + ' not in it yet'
-        elif script == 'frameStepper.py':
-            done = sum(row['status'] == 'done' for row in files)
-            planned = sum(row['status'] != 'skipped' for row in files)
-            note = (str(done) + ' of ' + str(planned) + ' bouts done') if planned else ''
-        elif done_key is None:
-            note = (str(todo) + ' waiting') if todo else ''
-        else:
-            done = sum(clipStatus(f)[done_key] for f in files)
-            note = (str(done) + ' of ' + str(len(files)) + ' done') if files else ''
+        with inFolder(folderFor(step)):
+            files, todo = stepCounts(step)
+            if script == 'plotClip.py':
+                ready = sum(clipStatus(f)[needs_key] for f in files)
+                note = (str(ready) + ' clips') if ready else ''
+            elif script == 'cruiseSummaries.py':
+                animals = len(set(row['individual'] for row in cruiseSummaries.loadPlan()))
+                note = ('plan: ' + str(animals) + ' animals') if animals else ('no plan yet' if todo else '')
+                if animals and todo:
+                    note += ', ' + str(todo) + ' not in it yet'
+            elif script == 'frameStepper.py':
+                done = sum(row['status'] == 'done' for row in files)
+                planned = sum(row['status'] != 'skipped' for row in files)
+                note = (str(done) + ' of ' + str(planned) + ' bouts done') if planned else ''
+            elif done_key is None:
+                note = (str(todo) + ' waiting') if todo else ''
+            else:
+                done = sum(clipStatus(f)[done_key] for f in files)
+                note = (str(done) + ' of ' + str(len(files)) + ' done') if files else ''
         if suggestion is None and script in MAIN_PATH and todo:
             suggestion = (key, label, todo)
         print('   ' + key.rjust(3) + '  ' + label.ljust(15) + description.ljust(47) + note)
@@ -660,10 +707,9 @@ def checkScale():
     print('... saved scale.txt (' + str(pixels_per_mm) + ' pixels per mm)')
 
 if __name__ == "__main__":
-    import gaitFunctions
-    if not gaitFunctions.checkWorkingFolder():
-        sys.exit()
     if len(sys.argv) > 1 and sys.argv[1] == 'status':
-        printStatus()
+        setFolders()
+        with inFolder(CLIPS_FOLDER):
+            printStatus()
     else:
         main()

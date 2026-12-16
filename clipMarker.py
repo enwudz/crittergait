@@ -819,8 +819,7 @@ if __name__ == "__main__":
     import gaitFunctions
     if len(sys.argv) > 1:
         sys.argv[1] = os.path.abspath(sys.argv[1])  # still found after switching folders
-    if not gaitFunctions.checkWorkingFolder():
-        sys.exit()
+    gaitFunctions.goToMainFolder()
     if len(sys.argv) > 1:
         main(sys.argv[1])
     else:

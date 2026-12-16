@@ -39,32 +39,40 @@ import tempfile
 import time as _time
 
 
-# folders the pipeline makes inside the main folder: never run the pipeline from inside one
-PIPELINE_FOLDERS = ['original_videos', 'video_archive', 'tracking_in_progress',
-                    'timestamped_videos', 'clip_marker_cache', 'measured_frames', 'cropped_images', 'plots']
+# folders that clipMarker (with splitMovie) makes inside the main folder
+PIPELINE_FOLDERS = ['original_videos', 'video_archive', 'tracking_in_progress', 'timestamped_videos']
 
-def checkWorkingFolder():
+def mainFolder(folder=None):
     '''
-    The pipeline (trackBatch, clipMarker, splitMovie) runs from the main folder, the one that
-    holds original_videos/, video_archive/ and tracking_in_progress/. Started from inside one of
-    those folders, it would make a second set of them in there. If so, offer to switch to the
-    folder above. Returns True to go on (maybe in the folder above), False to stop.
+    The main folder: the one with the raw videos, and with original_videos/, video_archive/ and
+    tracking_in_progress/ inside it. If `folder` (default: here) is one of those, the folder above it.
     '''
-    here = os.getcwd()
-    name = os.path.basename(here)
-    if name not in PIPELINE_FOLDERS:
-        return True
-    parent = os.path.dirname(here)
-    print('\n==> You are inside ' + name + '/, a folder the pipeline makes itself.')
-    print('    Run it from the folder above, ' + os.path.basename(parent) + '/, or it makes a')
-    print('    second set of original_videos/, video_archive/ and tracking_in_progress/ in here.')
-    answer = input('    Switch to ' + os.path.basename(parent) + '/ and go on? [y]/n: ').strip().lower()
-    if answer in ['', 'y', 'yes']:
-        os.chdir(parent)
-        print('    ... now in ' + parent + '\n')
-        return True
-    print('    Stopped. cd .. and run it again.\n')
-    return False
+    folder = os.path.abspath(folder or os.getcwd())
+    if os.path.basename(folder) in PIPELINE_FOLDERS:
+        return os.path.dirname(folder)
+    return folder
+
+def clipsFolder(folder=None):
+    '''
+    Where the clips to track are: here if there are clips (or a step tracking plan) here,
+    otherwise tracking_in_progress/ in the main folder, if there is one; otherwise here.
+    '''
+    import re
+    folder = os.path.abspath(folder or os.getcwd())
+    names = os.listdir(folder)
+    has_clips = any(re.search(r'_[0-9.]+-[0-9.]+$', os.path.splitext(n)[0]) and
+                    os.path.splitext(n)[1].lower() in ['.mp4', '.mov'] for n in names)
+    if has_clips or 'step_tracking_plan.csv' in names:
+        return folder
+    in_progress = os.path.join(mainFolder(folder), 'tracking_in_progress')
+    return in_progress if os.path.isdir(in_progress) else folder
+
+def goToMainFolder():
+    ''' for clipMarker and splitMovie: work in the main folder, even if started inside one of its folders '''
+    main = mainFolder()
+    if main != os.getcwd():
+        os.chdir(main)
+        print('... working in ' + main + ' (the folder with the raw videos)')
 
 def _moveIntoPlace(local_file, destination, attempts=6):
     '''
