@@ -60,7 +60,7 @@ The menu is in three sections. For each step it shows how many clips (or bouts) 
   2a  TRACK MOTION IN THE CLIPS
   ────────────────────────────────────────────────────────────────────
      3  autoTracker    track the path, then analyze it
-     4  clickerTracker track by clicking (if autoTracker fails)
+     4  clickerTracker track by clicking (flagged or untracked clips)
      5  analyzeTrack   analyze paths (stop speed, group cruising)
      6  manual sizer   measure length and width on a chosen frame
      7  grabCritter    crop the measured frame of the animal

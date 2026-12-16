@@ -104,7 +104,8 @@ def excelStatus(movie_file):
     ''' what has been done for this clip, from its excel file only (cached until the file changes) '''
     excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
     status = {'excel': False, 'tracked': False, 'analyzed': False, 'measured': False,
-              'steps': False, 'steps_analyzed': False, 'step_sheets': []}
+              'steps': False, 'steps_analyzed': False, 'step_sheets': [],
+              'flagged': False, 'warning': '', 'track_ok': False}
     if not os.path.exists(excel_file):
         return status
     mtime = os.path.getmtime(excel_file)
@@ -126,8 +127,13 @@ def excelStatus(movie_file):
                         status['measured'] = float(row[1]) > 0
                     except (TypeError, ValueError):
                         pass
+                if row and row[0] == 'tracking warning' and str(row[1] or '').strip() not in ['', 'nan']:
+                    # a bad track (analyzeTrack / gaitFunctions.trackProblems): track it again by clicking
+                    status['flagged'] = True
+                    status['warning'] = str(row[1]).strip()
         status['step_sheets'] = [s for s in sheets if s.startswith('steptracking')]
         status['steps_analyzed'] = 'step_timing' in sheets
+        status['track_ok'] = status['tracked'] and not status['flagged']
         wb.close()
     except Exception:
         pass  # unreadable excel file: show as not done
@@ -176,7 +182,7 @@ STEPS = [
     ('2', 'splitMovie.py', 'splitMovie', "cut clips using the 'clip times' sheet", DIVIDE, videosToSplit, None, None),
     ('t', 'timeStamper.py', 'timeStamper', 'old way: time-stamp videos, type clip times', DIVIDE, rawVideos, None, None),
     ('3', 'autoTracker.py', 'autoTracker', 'track the path, then analyze it', MOTION, clips, 'tracked', None),
-    ('4', 'clickerTracker.py', 'clickerTracker', 'track by clicking (if autoTracker fails)', MOTION, clips, 'tracked', None),
+    ('4', 'clickerTracker.py', 'clickerTracker', 'track by clicking (flagged or untracked clips)', MOTION, clips, 'track_ok', None),
     ('5', 'analyzeTrack.py', 'analyzeTrack', 'analyze paths (stop speed, group cruising)', MOTION, clips, 'analyzed', 'tracked'),
     ('6', 'batchclipManualMeasurements.py', 'manual sizer', 'measure length and width on a chosen frame', MOTION, clips, 'measured', 'analyzed'),
     ('7', 'grabCritter.py', 'grabCritter', 'crop the measured frame of the animal', MOTION, measuredFrames, None, None),
@@ -250,7 +256,8 @@ def main():
             setFolders()  # tracking_in_progress/ may be new
 
 # steps to suggest next, in pipeline order (optional steps are left out)
-MAIN_PATH = ['clipMarker.py', 'splitMovie.py', 'autoTracker.py', 'cruiseSummaries.py', 'frameStepper.py', 'analyzeSteps.py']
+MAIN_PATH = ['clipMarker.py', 'splitMovie.py', 'autoTracker.py', 'clickerTracker.py', 'cruiseSummaries.py',
+             'frameStepper.py', 'analyzeSteps.py']
 
 MENU_WIDTH = 86
 
@@ -279,6 +286,10 @@ def mainMenu():
                 done = sum(row['status'] == 'done' for row in files)
                 planned = sum(row['status'] != 'skipped' for row in files)
                 note = (str(done) + ' of ' + str(planned) + ' bouts done') if planned else ''
+            elif script == 'clickerTracker.py':  # clips with a bad (flagged) autoTracker track
+                flagged = sum(clipStatus(f)['flagged'] for f in files)
+                note = (str(flagged) + ' flagged bad track' + ('s' if flagged > 1 else '')) if flagged else ''
+                todo = flagged  # suggest it only for flagged clips (untracked clips go to autoTracker first)
             elif done_key is None:
                 note = (str(todo) + ' waiting') if todo else ''
             else:
@@ -292,6 +303,8 @@ def mainMenu():
     if suggestion:
         key, label, todo = suggestion
         what = {'choose bouts': 'plan step tracking for ' + str(todo) + (' animal' if todo == 1 else ' animals'),
+                'clickerTracker': 'track ' + str(todo) + (' clip' if todo == 1 else ' clips') +
+                                  ' by clicking: autoTracker flagged their tracks as bad (n = all of them)',
                 'frameStepper': str(todo) + (' bout' if todo == 1 else ' bouts') + ' in the plan not done yet'}
         print('\n  ▶ next: ' + key + ' (' + label + '): ' + what[label] if label in what else
               '\n  ▶ next: ' + key + ' (' + label + ') for ' + str(todo) + (' file' if todo == 1 else ' files') + ' not done yet')
@@ -310,8 +323,11 @@ def printStatus():
     for f in files:
         s = clipStatus(f)
         mark = lambda k: ('✓' if s[k] else '·')
-        print('  ' + os.path.splitext(f)[0].ljust(width) + mark('tracked').center(7) + '  ' + mark('analyzed').center(8) +
+        tracked = '!' if s['flagged'] else mark('tracked')
+        print('  ' + os.path.splitext(f)[0].ljust(width) + tracked.center(7) + '  ' + mark('analyzed').center(8) +
               '  ' + mark('measured').center(8) + '  ' + mark('steps').center(5) + '  ' + mark('steps_analyzed').center(14))
+    if any(clipStatus(f)['flagged'] for f in files):
+        print('\n  ! = bad track (flagged): track it again with 4 (clickerTracker)')
 
 def chooseFiles(step, one_only=False):
     '''
@@ -330,7 +346,9 @@ def chooseFiles(step, one_only=False):
         line = '  ' + str(i + 1).rjust(3) + '  ' + f
         if done_key is not None:
             s = clipStatus(f)
-            if s[done_key]:
+            if s['flagged'] and script in ['autoTracker.py', 'clickerTracker.py']:
+                line += '   ! BAD TRACK: ' + s['warning'].replace('BAD TRACK: ', '').replace('. Track again with clickerTracker', '')
+            elif s[done_key]:
                 line += '   ✓ done'
             elif needs_key is not None and not s[needs_key]:
                 line += '   (needs ' + needs_key.replace('_', ' ') + ' first)'
@@ -340,6 +358,10 @@ def chooseFiles(step, one_only=False):
         prompt = '\nWhich clip? (number, or Enter to go back): '
     else:
         options = ['n = the ' + str(len(todo)) + ' not done yet'] if done_key is not None else []
+        if script == 'clickerTracker.py':
+            flagged = [i for i in todo if clipStatus(files[i])['flagged']]
+            options = (['f = the ' + str(len(flagged)) + ' flagged (bad autoTracker track)'] if flagged else []) + \
+                      ['n = the ' + str(len(todo)) + ' flagged or not tracked']
         options += ['a = all', '3 = one', '2-5 = range', '5- = from 5 on', '1,3,7 = list', 'Enter = back']
         prompt = '\n' + ',  '.join(options) + '\nWhich files? '
     while True:
@@ -351,6 +373,8 @@ def chooseFiles(step, one_only=False):
             return []
         if entry == 'n' and done_key is not None:
             return [files[i] for i in todo]
+        if entry == 'f' and script == 'clickerTracker.py':
+            return [files[i] for i in todo if clipStatus(files[i])['flagged']]
         indices = parseSelection(entry, len(files))
         if indices is None or (one_only and len(indices) != 1):
             print('==> "' + entry + '" is not a valid choice, try again')
@@ -454,7 +478,9 @@ def runStep(step):
         import plotClip
         checkScale()
         def run(f):
-            if clickerTracker.main(f):
+            if clipStatus(f)['flagged']:
+                print('... autoTracker\'s track was flagged: ' + clipStatus(f)['warning'])
+            if clickerTracker.main(f, replace=True if clipStatus(f)['flagged'] else 'ask'):
                 plotClip.main([f], 'track')
 
     elif script == 'analyzeTrack.py':
@@ -504,6 +530,24 @@ def runStep(step):
         run = lambda f: analyzeSteps.main(f)
 
     runBatch(label, run, selected)
+
+    if script in ['autoTracker.py', 'analyzeTrack.py']:
+        reportFlagged(selected)
+
+def reportFlagged(files):
+    ''' list the clips whose tracks are flagged as bad, and say what to do '''
+    flagged = [f for f in files if clipStatus(f)['flagged']]
+    if not flagged:
+        return
+    print('\n' + '!' * 70)
+    print('!!! ' + str(len(flagged)) + (' clip has a BAD TRACK' if len(flagged) == 1 else ' clips have BAD TRACKS') +
+          ' (flagged; no cruising is counted in them):')
+    for f in flagged:
+        print('!!!   ' + f + ': ' + clipStatus(f)['warning'].replace('BAD TRACK: ', '').replace('. Track again with clickerTracker', ''))
+    print('!!! Track them again with 4 (clickerTracker): choose f for all flagged clips')
+    print('!' * 70)
+    for f in flagged:
+        writeLog('flagged', f, clipStatus(f)['warning'])
 
 #### step tracking in cruise bouts (2b) ######################################
 

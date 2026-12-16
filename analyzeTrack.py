@@ -134,15 +134,22 @@ def main(movie_file, bl_speed_threshold='folder', all_cruise = False, cruise_spe
 
     # a motionless animal (recorded by autoTracker as a still track): no movement, no cruising
     motionless = gaitFunctions.isMotionless(tracked_data)
-    # CHECK: is the tracked object the size of the animal (manual measurement)? If not, the
-    # track is probably debris (e.g. a motionless animal hidden in the background image), so
-    # nothing in this clip counts as moving or cruising until it is tracked again
+    # CHECK: is the track obviously wrong (debris or another animal instead of the animal)?
+    # (gaitFunctions.trackProblems: wrong size, jumps across the frame, frames lost.) If so,
+    # the clip is FLAGGED: nothing in it counts as moving or cruising, and trackBatch lists it
+    # for clickerTracker (step 4) until it is tracked again
     tracking_warning = ''
     if motionless:
         print(' ... MOTIONLESS animal (still track): no movement, no cruising')
-    elif gaitFunctions.sizeMismatch(np.median(lengths), manual_length):
-        tracking_warning = ('tracked object is ' + str(round(np.median(lengths) / float(manual_length), 2)) +
-                            'x the manual body length: probably not the animal (motionless animal in the background?); run autoTracker again')
+    elif gaitFunctions.isClickerTrack(tracked_data):
+        if gaitFunctions.sizeMismatch(np.median(lengths), manual_length):
+            tracking_warning = ('tracked object is ' + str(round(np.median(lengths) / float(manual_length), 2)) +
+                                'x the manual body length: check the clicks and the measurement')
+    else:
+        problems = gaitFunctions.trackProblems(movie_file, tracked_data, scale, unit)
+        if problems:
+            tracking_warning = 'BAD TRACK: ' + '; '.join(problems) + '. Track again with clickerTracker'
+    if tracking_warning:
         print(' *** WARNING: ' + tracking_warning)
         
     
@@ -573,6 +580,8 @@ def walkingSpeeds(movie_file, window=1.0, floor=0.02):
     df = pd.read_excel(excel_file, sheet_name='pathtracking')
     if gaitFunctions.isMotionless(df) or len(df) < 2:
         return np.array([])
+    if str(gaitFunctions.loadPathStats(movie_file).get('tracking warning', '') or '').strip() not in ['', 'nan']:
+        return np.array([])  # a bad (flagged) track: its speeds are not the animal's
     body_length = np.median(df['lengths'].values)
     try:
         saved = float(gaitFunctions.loadPathStats(movie_file).get('body length (pixels)', np.nan))
