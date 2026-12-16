@@ -660,6 +660,9 @@ def checkScale():
     print('... saved scale.txt (' + str(pixels_per_mm) + ' pixels per mm)')
 
 if __name__ == "__main__":
+    import gaitFunctions
+    if not gaitFunctions.checkWorkingFolder():
+        sys.exit()
     if len(sys.argv) > 1 and sys.argv[1] == 'status':
         printStatus()
     else:
