@@ -24,7 +24,10 @@ Steps (see main):
       (part of the background): click on it and measure it, and a still track is saved)
   7. head         = which end is the head (from the direction of movement),
                     body_bearing and head_x, head_y for each frame
-  8. save to the pathtracking sheet, then run analyzeTrack.py
+  8. save to the pathtracking sheet, then run analyzeTrack.py, which also checks for
+     an obviously wrong track (wrong size, jumps across the frame, many frames lost;
+     gaitFunctions.trackProblems). A bad track is FLAGGED ('tracking warning' in path_stats,
+     no cruising), and trackBatch lists the clip for clickerTracker
   9. play back the movie with the track; the direction the animal is heading
      is shown only during cruise bouts (sustained walking with no stops or turns,
      from analyzeTrack); stops and turns are labeled
@@ -143,7 +146,9 @@ def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
             print('\n*** The moving object is ' + str(int(body_length)) + ' pixels long, but the animal should be about ' +
                   str(int(expected_length)) + ' pixels (from ' + expected_source + '): it is probably NOT the animal')
         print('*** The animal may be MOTIONLESS: then it is part of the background image and cannot be tracked')
-        choice = askMotionless(can_track=not nothing_moves) if ask_if_unsure else 's'
+        # in a batch (no questions): track anyway if something moves. analyzeTrack then flags the
+        # track as bad, and trackBatch lists the clip for clickerTracker
+        choice = askMotionless(can_track=not nothing_moves) if ask_if_unsure else ('s' if nothing_moves else 't')
         if choice == 'm':
             df = recordMotionless(movie_file, excel_filename, times, expected_length, expected_width, difference_threshold,
                                   measured=measured)
@@ -154,12 +159,13 @@ def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
         if choice == 's':
             if not ask_if_unsure:
                 print('... not saved. To record a motionless animal (and measure it), run: python autoTracker.py ' + movie_file)
+                print('    or track it by clicking: python clickerTracker.py ' + movie_file)
             else:
                 print('... skipped: tracking not saved for ' + movie_file)
             if nothing_moves:
                 print('    (if the animal does move, try a lower threshold, e.g. 12)')
             return
-        print('... tracking anyway')
+        print('... tracking anyway' + ('' if ask_if_unsure else ' (the track will be flagged for clickerTracker)'))
 
     # PASS 2: choose the animal in each frame (best size + smoothest path over the whole clip)
     track_df = chooseTrack(times, detections, animal_area, body_length, animal_xy=animal_xy)
@@ -198,6 +204,12 @@ def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
     if analyze:
         import analyzeTrack
         analyzeTrack.main(movie_file, bl_speed_threshold=bl_speed_threshold)
+
+    # is the track obviously wrong? (analyzeTrack saved the reasons as the 'tracking warning')
+    if analyze:
+        warning = str(gaitFunctions.loadPathStats(movie_file).get('tracking warning', '') or '').strip()
+        if warning.startswith('BAD TRACK'):
+            print('\n' + '!' * 70 + '\n!!! ' + movie_file + ': ' + warning + '\n' + '!' * 70)
 
     # replay the movie with the chosen track (after analysis, so stops and turns can be shown)
     if showTracking:

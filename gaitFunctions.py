@@ -19,6 +19,7 @@ Functions shared by the tracking and analysis scripts.
 import os
 import sys
 import glob
+import re
 import cv2
 import numpy as np
 import pandas as pd
@@ -2348,9 +2349,15 @@ def pairwiseStats(pair, testtype='pair'):
 SIZE_MISMATCH = 2.0  # tracked length more than 2x off the expected length = not the animal
 
 def animalID(movie_file):
-    ''' 20240926-s05-t09_036-048.mp4 -> 20240926-s05-t09 (the animal, as in combineClips) '''
+    '''
+    the animal a clip shows, from its name (the clip times at the end are taken off):
+        20240926-s05-t09_036-048.mp4 -> 20240926-s05-t09 (as in combineClips)
+        16dec_iw_exemplaris_tardigrade02_177-212.mp4 -> 16dec_iw_exemplaris_tardigrade02
+    '''
     stem = os.path.splitext(os.path.basename(movie_file))[0]
-    return stem.split('_')[0] if stem.startswith('20') else stem
+    if stem.startswith('20'):
+        return stem.split('_')[0]
+    return re.sub(r'_[0-9.]+-[0-9.]+$', '', stem)
 
 def expectedBodySize(movie_file, other_clips=True):
     '''
@@ -2403,6 +2410,117 @@ def sizeMismatch(tracked_length, expected_length):
         return False
     ratio = tracked_length / expected_length
     return ratio < 1 / SIZE_MISMATCH or ratio > SIZE_MISMATCH
+
+#### is this track obviously wrong? (analyzeTrack, trackBatch) ################
+# A track is FLAGGED (and trackBatch lists the clip for clickerTracker) if any of these is true.
+# Chosen from real clips (Dec 2026): 500 good Milnesium, Ramazzottius and Pseudechiniscus clips
+# had no frame jumps and body lengths within 3x of their folder's median; the bad exemplaris
+# clips (tracking a speck of debris) were 16 pixels long instead of ~400 and jumped across the frame.
+FOLDER_SIZE_MISMATCH = 4.0   # tracked length more than 4x off the median of the other clips in the folder
+MIN_BODY_MM = 0.05           # no animal we film is shorter than 50 micrometers
+MAX_JUMP_FRACTION = 0.01     # more than 1% of frames move over half a body length in one frame
+MAX_BAD_FRACTION = 0.25      # more than 25% of frames lost, jumping or the wrong size (autoTracker status)
+
+_body_length_cache = {}
+
+def folderBodyLength(movie_file):
+    '''
+    median 'body length (pixels)' of the OTHER analyzed clips in the clip's folder (any animal),
+    leaving out clips with a tracking warning. None if fewer than 3 such clips.
+    For the first clip of an animal, when there is nothing else to compare it with.
+    '''
+    folder = os.path.dirname(movie_file) or '.'
+    me = os.path.basename(fileStem(movie_file))
+    lengths = []
+    for excel_file in glob.glob(os.path.join(folder, '*.xlsx')):
+        if os.path.basename(fileStem(excel_file)) == me or os.path.basename(excel_file).startswith('~$'):
+            continue
+        try:
+            mtime = os.path.getmtime(excel_file)
+        except OSError:
+            continue
+        cached = _body_length_cache.get(excel_file)
+        if cached is None or cached[0] != mtime:
+            length = np.nan
+            try:
+                import openpyxl
+                wb = openpyxl.load_workbook(excel_file, read_only=True)
+                if 'path_stats' in wb.sheetnames:
+                    stats_dict = {row[0]: row[1] for row in wb['path_stats'].iter_rows(min_row=2, values_only=True) if row}
+                    if str(stats_dict.get('tracking warning', '') or '').strip() in ['', 'nan']:
+                        length = float(stats_dict.get('body length (pixels)', np.nan))
+                wb.close()
+            except Exception:
+                length = np.nan
+            cached = (mtime, length)
+            _body_length_cache[excel_file] = cached
+        if np.isfinite(cached[1]) and cached[1] > 0:
+            lengths.append(cached[1])
+    return float(np.median(lengths)) if len(lengths) >= 3 else None
+
+def isClickerTrack(tracked_data):
+    ''' True if the track was made by clicking (clickerTracker), not by autoTracker '''
+    if 'tracked_by' in tracked_data.columns and np.any(tracked_data['tracked_by'].astype(str).values == 'clickerTracker'):
+        return True
+    return 'tracking_uncertainty_0' in tracked_data.columns  # older clickerTracker tracks
+
+def trackProblems(movie_file, tracked_data, scale=None, unit=''):
+    '''
+    Is this autoTracker track obviously wrong (debris or another animal instead of the animal)?
+    Returns a list of short reasons, empty if the track looks fine. Checks:
+      size   : tracked body length more than 2x off the manual measurement; or more than 2x off
+               the other clips of the same animal AND more than 4x off the other clips in the
+               folder (either one alone if the other is not known); or shorter than 0.05 mm
+      jumps  : more than 1% of frames move more than half a body length in one frame
+      frames : more than 25% of frames lost, jumping or the wrong size (autoTracker's status)
+    Tracks made by clicking (clickerTracker) and motionless animals are not checked.
+    '''
+    if tracked_data is None or len(tracked_data) < 2 or isClickerTrack(tracked_data) or isMotionless(tracked_data):
+        return []
+    problems = []
+    lengths = pd.to_numeric(tracked_data['lengths'], errors='coerce').values if 'lengths' in tracked_data.columns else np.array([])
+    tracked_length = float(np.nanmedian(lengths)) if np.any(np.isfinite(lengths)) else np.nan
+
+    # size: a manual measurement is trusted on its own. Other clips can have bad tracks too
+    # (not flagged yet), so a mismatch with the other clips of this animal counts only if the
+    # length is also far off the other clips in the folder (when there are enough of them)
+    expected_length, expected_width, source = expectedBodySize(movie_file)
+    folder_length = None if source == 'manual measurement' else folderBodyLength(movie_file)
+    off_animal = expected_length is not None and sizeMismatch(tracked_length, expected_length)
+    off_folder = (folder_length is not None and np.isfinite(tracked_length) and tracked_length > 0 and
+                  not (1 / FOLDER_SIZE_MISMATCH <= tracked_length / folder_length <= FOLDER_SIZE_MISMATCH))
+    if source == 'manual measurement' and off_animal:
+        problems.append('body length ' + str(int(round(tracked_length))) + ' pixels, but the manual measurement is ' +
+                        str(int(round(expected_length))))
+    elif (off_animal and (folder_length is None or off_folder)) or (expected_length is None and off_folder):
+        problems.append('body length ' + str(int(round(tracked_length))) + ' pixels, but ' +
+                        ('the animal is about ' + str(int(round(expected_length))) + ' (' + source + ')'
+                         if off_animal else 'other clips here are about ' + str(int(round(folder_length)))))
+    try:
+        scale = float(scale)
+    except (TypeError, ValueError):
+        scale = None
+    if scale and scale != 1 and 'mm' in str(unit) and np.isfinite(tracked_length) and tracked_length / scale < MIN_BODY_MM:
+        problems.append('body length ' + str(round(tracked_length / scale, 4)) + ' mm is too small for an animal')
+
+    # jumps (judged with the larger of the tracked and expected length, so a tiny track does not hide them)
+    body_length = np.nanmax([tracked_length, expected_length if expected_length else np.nan])
+    if np.isfinite(body_length) and body_length > 0:
+        x = pd.to_numeric(tracked_data['xcoords'], errors='coerce').values.astype(float)
+        y = pd.to_numeric(tracked_data['ycoords'], errors='coerce').values.astype(float)
+        step = np.hypot(np.diff(x), np.diff(y)) / body_length
+        jumps = int(np.sum(step > 0.5))
+        if jumps > MAX_JUMP_FRACTION * len(step):
+            problems.append(str(jumps) + ' jumps of more than half a body length in one frame (biggest ' +
+                            str(round(float(np.nanmax(step)), 1)) + ' body lengths)')
+
+    # frames that autoTracker could not follow
+    if 'tracking_status' in tracked_data.columns:
+        status = tracked_data['tracking_status'].astype(str).values
+        bad = np.isin(status, ['lost', 'jump', 'size'])
+        if np.mean(bad) > MAX_BAD_FRACTION:
+            problems.append(str(int(round(100 * np.mean(bad)))) + '% of frames lost, jumping or the wrong size')
+    return problems
 
 def isMotionless(tracked_data):
     ''' True if the clip was recorded as a motionless animal (autoTracker: tracking_status = motionless) '''

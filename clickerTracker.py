@@ -61,16 +61,18 @@ RED = (0, 0, 220)
 PATH = (0, 200, 255)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
-def main(movie_file, interval=None, mode=None):
+def main(movie_file, interval=None, mode=None, replace='ask'):
     '''
     Track movie_file by clicking. interval = seconds between clicked frames,
     mode = 'headtail' or 'center' (None = ask). Returns True if tracking was saved.
+    replace = what to do if the clip already has tracking data: 'ask', or True (replace it,
+    e.g. a bad autoTracker track flagged by analyzeTrack)
     '''
     # excel file and frame times
     excel_exists, excel_file = gaitFunctions.checkForExcel(movie_file)
     if not excel_exists:
         initializeClip.main(movie_file)
-    if hasTracking(excel_file):
+    if hasTracking(excel_file) and replace is not True:
         answer = input('\n' + movie_file + ' already has tracking data. Replace it by clicking? [y/N]: ').strip().lower()
         if not answer.startswith('y'):
             return False
@@ -465,6 +467,7 @@ def pathFromClicks(times, frames, clicks, mode):
             status[(before[-1] + 1) if before else 0:(after[0]) if after else n] = 'lost'
     df['tracking_uncertainty_0'] = status != 'ok'
     df['tracking_status'] = status
+    df['tracked_by'] = 'clickerTracker'  # so analyzeTrack does not check it like an autoTracker track
 
     if mode == 'headtail':
         # body bearing as in autoTracker: direction the head points, 0 = up, 90 = right
