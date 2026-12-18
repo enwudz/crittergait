@@ -91,7 +91,7 @@ python plotClip.py                        # browse the plots for every clip in t
 python analyzeTrack.py group              # group definition of cruising for this folder
 python frameStepper.py clip.mp4           # record leg down/up times, frame by frame
 python analyzeSteps.py clip.mp4           # step kinematics and gait styles
-python combineClips.py                    # combine all clips in a folder into one workbook
+python combineClips.py                    # combine all clips in a folder into one workbook (and one picture per animal)
 ```
 
 ## How it works
@@ -119,7 +119,7 @@ The full pipeline, every setting, the tracking statuses and the known limits are
 | Track the path | `autoTracker.py`, `clickerTracker.py`, `analyzeTrack.py` |
 | Measure the animal | `batchclipManualMeasurements.py` (frame chosen automatically), `manualCritterMeasurement.py`, `measureImage.py`, `grabCritter.py` |
 | Steps and coordination | `cruiseSummaries.py` (choose bouts), `frameStepper.py`, `analyzeSteps.py`, `coordination.py`, `combineCoordination.py` |
-| Combine and compare | `combineClips.py`, `compareGroups.py` |
+| Combine and compare | `combineClips.py`, `critterPortraits.py` (one picture per animal), `compareGroups.py` |
 | Plots and movies | `plotClip.py`, `demoTracking.py`, `rotaZoomer.py`, `boxWalker.py`, `walkaPalooza.py`, `legAnimator.py`, `makeMovieFromImages.py` |
 | Simulation | `stepSimulator.py`, `griddedICPs.py` |
 | Shared code | `gaitFunctions.py`, `plotStyles.py` |

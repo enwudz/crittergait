@@ -21,6 +21,10 @@ Combine the data from every clip in this folder into one excel file,
                      (a clip far from the animal's other clips, or an animal far from the
                      others, scaled to body length; see legMeasure.combineMeasures)
 
+It also saves one picture of each individual that has none yet, in critter_portraits/
+(critterPortraits.py): the animal stretched out, in focus, straight, on a clean background,
+turned head-up and cropped to the same size for every animal.
+
 An individual can have several clips. Its clips are pooled: totals are summed
 over clips (distance, duration, stops ...), averages are taken over all its
 clips' values (body size, step parameters ...).
@@ -349,7 +353,7 @@ def addCLR(gait_summaries):
 
 #### main ####################################################################
 
-def main(saveExcel=True):
+def main(saveExcel=True, portraits=True):
     clips = findClips()
     if not clips:
         print('No clips with excel files here')
@@ -360,12 +364,13 @@ def main(saveExcel=True):
           gaitFunctions.getICPgroup(len(coordinated_legs)) + '\n')
 
     pool = Pool()
-    step_frames, gait_frames, leg_clips = [], [], []
+    step_frames, gait_frames, leg_clips, portrait_clips = [], [], [], []
     for movie, excel in clips:
         print('**** ' + movie)
         identity = clipIdentity(movie, excel)
         uid = identity['uniq_id']
         leg_clips.append((identity['clip'], uid, excel))
+        portrait_clips.append((movie, uid))
         coordinated_legs, special_legs = gaitFunctions.getLegLists(identity['species'] or species, printreport=False)
         addPath(pool, uid, movie, excel)
 
@@ -437,6 +442,14 @@ def main(saveExcel=True):
                 if len(df):
                     df.to_excel(writer, index=False, sheet_name=sheet)
         print('\nCombined ' + str(len(clips)) + ' clips (' + str(len(path_summaries)) + ' individuals) into ' + out_file)
+
+    # one picture of each individual that has none yet (critterPortraits.py)
+    if portraits:
+        try:
+            import critterPortraits
+            critterPortraits.makePortraits(portrait_clips)
+        except Exception as problem:  # never lose the combined file because of this
+            print('(no portraits: ' + str(problem) + ')')
 
     return path_summaries, step_timing, step_summaries, gait_summaries, gait_speeds
 

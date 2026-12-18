@@ -1,6 +1,6 @@
 # mycode: Animal Tracking & Gait Analysis — User Guide
 
-*Last updated Nov 28, 2026*
+*Last updated Dec 18, 2026*
 
 ## What this code does
 
@@ -68,6 +68,10 @@ The easiest way to run it is **trackBatch.py** (`python trackBatch.py` in the fo
 After all the clips are processed:
 
 - **combineClips.py** merges every clip workbook in the folder into one file, with sheets for `path_summaries`, `step_timing`, `step_summaries`, `gait_summaries` and `gait_speeds`. Steps and gait frames from bouts skipped in `step_tracking_plan.csv` are left out, even if a clip's `step_timing` was made before the skip.
+- **Portraits (critterPortraits.py).** combineClips also saves one picture of each animal in `critter_portraits/`, so you can look at their appearance and morphology at a glance. Animals that already have a picture are skipped (delete `<animal>_portrait.png` to make a new one). Run `python critterPortraits.py` to make just the portraits.
+  - **Same size for every animal:** the animal is turned head-up along its long axis and cropped to 1.3 × the length of the biggest *Milnesium* (598 µm, from grabCritter's table), which is 0.78 × 0.33 mm, then saved at 684 × 1596 pixels (the size of the old 'nice image' crops). So pictures from different species, folders and magnifications are at the same scale. An animal too long for the crop gets a warning.
+  - **Choosing the frame:** from all of the animal's clips, frames where tracking is ok, the crop fits inside the picture, and the tracked length is within 10% of the animal's 95th percentile length. The 40 frames that are longest and fill their outline best are then measured in the picture itself, and each gets a score from 0 to 1: **extension** (length ÷ the longest of these frames), **focus** (variance of the Laplacian over the animal ÷ the sharpest of these frames), **straight** (how little the midline wanders from a straight line; 0 at 5% of body length), and **clean** (how little of the background around the animal has other objects on it, moving or not; 0 at 2%). The portrait is the frame with the highest total among frames with extension ≥ 0.95.
+  - `portrait_info.csv` lists the clip, frame, time and scores of each portrait, and `all_portraits.png` shows every portrait side by side.
 - **compareGroups.py** plots comparisons between treatments or individuals from that combined file: box plots (with Kruskal-Wallis p values for two groups) of any column in path_summaries, step_summaries or gait_summaries; stacked bars of gait styles for each group; and, from step_timing, step parameters, left vs. right, speed vs. step parameters, the coordination heat map (coordination.py) and metachronal lag.
 - **combineCoordination.py** adds a `coordination` sheet to the combined file, one row per individual. combineClips now runs it automatically; run it on its own (`python combineCoordination.py folder_combined.xlsx`) to redo just that sheet.
   - **Coordinated legs** (L1–L3, R1–R3 in a tardigrade): for every step, the phase offset of the next swing of the leg in front (ipsilateral) and of the opposite leg (contralateral), as a fraction of the step cycle, plus the duty factor. A comparison is recorded only if both the step of the reference leg and the swing of the leg it is compared with are in cruising steps (`cruising_during_step`); the same goes for the special legs. A leg with no usable cruising steps is left out and the other legs are still analyzed. Idealized coordination patterns (ICPs: tripod, tetrapod, wave …) sit on a grid of multiples of 1/(number of coordinated legs). The sheet gives the counts at each grid point, the densest point of the data, the % of steps within 0.15 of it (`% steps near densest point`, formerly 'top icp percentage'), the nearest grid point, and the **3D coordination index** (1 − mean distance to the densest (contralateral, ipsilateral, duty factor) point; duty factor counts as much as each offset, set by `'duty factor weight'` in `coordination.setupParameters`), and the **2D coordination index** (the same from the two offsets only, so it does not depend on speed through duty factor). Both are also given per clip and averaged.
@@ -266,7 +270,7 @@ Downs and ups must alternate. A **d** right after another down (or a **u** right
 
 This is based on what imports what and how recently each script was updated. It is not based on records of what you actually run, so check the last group before deleting anything.
 
-**Core pipeline (run through trackBatch):** clipMarker, splitMovie, timeStamper (old way), autoTracker, analyzeTrack, batchclipManualMeasurements, grabCritter, plotClip, clickerTracker, cruiseSummaries, frameStepper, analyzeSteps, plus combineClips and compareGroups.
+**Core pipeline (run through trackBatch):** clipMarker, splitMovie, timeStamper (old way), autoTracker, analyzeTrack, batchclipManualMeasurements, grabCritter, plotClip, clickerTracker, cruiseSummaries, frameStepper, analyzeSteps, plus combineClips (which runs critterPortraits) and compareGroups.
 
 **Shared libraries (not run directly):** gaitFunctions (about 2,200 lines, every function in use; almost every script depends on it), initializeClip, plotStyles, windowTools (screen size and text wrapping for the frameStepper and clipMarker windows), measureImage, manualCritterMeasurement, and rotaZoomer (runs on its own to make videos where the animal stays fixed; frameStepper no longer needs its frame folders).
 
