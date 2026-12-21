@@ -58,7 +58,8 @@ So each animal gets MAX_SECONDS if its clips have that much cruising. Animals wi
 cruising than their minimum (in all their clips) get no step tracking planned (Dec 2026).
 Bouts marked 'skipped' in step_tracking_plan.csv (e.g. the legs could not be seen)
 are left out when the plan is made again, also when they already have step marks
-(their steptracking sheet stays in the Excel file).
+(their steptracking sheet stays in the Excel file). They always stay in the plan as skipped,
+and nothing else is offered from the same cruise bout unless part of that bout is tracked.
 
 trackBatch runs this as step 8, and step 9 (frameStepper) works through the plan.
 """
@@ -351,7 +352,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
             available += sum(e - s for s, e in info['bouts'])
             # bouts with step tracking already
             tracked_ranges = []  # whole seconds, from the sheet names
-            taken = []           # the same bouts, with their exact times if they are known
+            taken = []           # (start, end, skipped) of the same bouts, with their exact times if known
             for sheet, legs_marked in sorted(info['sheets'].items()):
                 low, high = sheetRange(sheet)
                 start, end, bout = low, high, 'not a cruise bout'
@@ -363,27 +364,31 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                 if saved:  # exact times of a part of a bout, from the saved plan
                     start, end = saved
                 tracked_ranges.append((low, high + 1))
-                taken.append((start, end) if saved else (low, high + 1))
-                if (os.path.basename(info['clip']), sheet) in skipped_sheets or \
-                        (os.path.basename(info['clip']), round(start, 3)) in skipped:
+                is_skipped = (os.path.basename(info['clip']), sheet) in skipped_sheets or \
+                    (os.path.basename(info['clip']), round(start, 3)) in skipped
+                taken.append((start, end, is_skipped) if saved else (low, high + 1, is_skipped))
+                if is_skipped:
                     # skipped after tracking: the sheet stays in the Excel file, but the bout is left out
                     passed_over.append(entry(info, start, end, bout, 'skipped', sheet))
                     continue
                 status = 'done' if legs_marked >= info['num_legs'] else 'started'
                 tracked.append(entry(info, start, end, bout, status, sheet))
+            # skipped bouts without step marks: always kept as they are in the saved plan, also when the
+            # stride period (and so where segments start and end) has changed (Dec 2026)
+            for row in saved_plan:
+                if row['status'] == 'skipped' and row['clip'] == os.path.basename(info['clip']) \
+                        and row['sheet'] not in info['sheets']:
+                    passed_over.append(entry(info, row['start'], row['end'], row['cruise bout'], 'skipped', row['sheet']))
+                    taken.append((row['start'], row['end'], True))
             # the other bouts
             for s, e in info['bouts']:
-                taken_here = [(low, high) for low, high in taken if s < high and e > low]
+                taken_here = [t for t in taken if s < t[1] and e > t[0]]
                 partly = len(taken_here) > 0
+                if partly and all(is_skipped for _, _, is_skipped in taken_here):
+                    continue  # skipped (e.g. the legs could not be seen): nothing else from this bout
                 if partly:
                     # part of this bout is tracked already: the rest can still be tracked (Dec 2026)
-                    saved_skips = [row for row in saved_plan if row['status'] == 'skipped'
-                                   and row['clip'] == os.path.basename(info['clip'])
-                                   and s < row['end'] and e > row['start']
-                                   and row['sheet'] not in info['sheets']]
-                    for row in saved_skips:  # skipped parts stay skipped, and are not offered again
-                        passed_over.append(entry(info, row['start'], row['end'], boutText((s, e)), 'skipped', row['sheet']))
-                    parts, free = restOfBout(s, e, period, taken_here + [(row['start'], row['end']) for row in saved_skips])
+                    parts, free = restOfBout(s, e, period, [t[:2] for t in taken_here])
                 else:
                     parts = segments(s, e, period)
                     free = gaps(s, e, parts, min_piece) if len(parts) > 1 else []
