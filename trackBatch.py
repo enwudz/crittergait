@@ -555,12 +555,12 @@ def choosePlan():
     '''
     choose the cruise bouts to track steps in, so each animal gets MIN_STRIDES -
     MAX_STRIDES strides of step tracking (cruiseSummaries), and save the plan.
-    Strides become seconds with the group stride period (cruiseSummaries.stridePeriod).
+    Strides become seconds with each animal's own stride period (cruiseSummaries.animalPeriods).
     Type e.g. 18-35 s to give seconds instead.
     '''
     print('\nchoose bouts: for each animal, cruise bouts with step tracking already count first;')
     print('then the bouts closest to the animal\'s average speed while moving are added, up to the maximum')
-    print('(a bout too long to fit gives just the part closest to that speed).')
+    print('(a bout too long to fit gives just its middle part).')
     entry = input('Strides of step tracking per animal, min-max [' + str(cruiseSummaries.MIN_STRIDES) + '-' +
                   str(cruiseSummaries.MAX_STRIDES) + '] (add s for seconds): ').strip()
     low, high = cruiseSummaries.MIN_STRIDES, cruiseSummaries.MAX_STRIDES
@@ -575,8 +575,8 @@ def choosePlan():
         strides = (low, high)
         low, high, period, how = cruiseSummaries.strideSeconds(low, high, clips())
         print(cruiseSummaries.strideText(strides[0], strides[1], period, how))
-        print('... so ' + str(low) + '-' + str(high) + ' s per animal')
-    plan = cruiseSummaries.makePlan(clips(), low, high)
+        print('... so about ' + str(low) + '-' + str(high) + ' s per animal (each animal uses its own stride period)')
+    plan = cruiseSummaries.makePlan(clips(), low, high, strides=None if seconds else strides)
     cruiseSummaries.printPlan(plan, low, high)
     if len(plan) == 0:
         return

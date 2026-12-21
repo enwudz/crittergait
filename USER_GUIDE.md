@@ -216,9 +216,11 @@ Clips are pooled by animal (the part of the file name before the underscore, as 
 
 1. Bouts that already have step tracking (a `steptracking_` sheet) count first, whether or not they were in a plan.
 2. The other bouts are ranked by how close their speed is to the **animal's average speed while moving** (every frame of all its clips in which it isn't stopped, in body lengths per second: the same speed the group cruise speed is based on), so the steps tracked are typical of how that animal walks.
-3. In that order, whole bouts are added while they fit within the maximum. A bout too long to fit gives just the part (the time still needed, at least 3 s) whose speed is closest to the average.
+3. In that order, whole bouts are added while they fit within the maximum. A bout too long to fit gives just its **middle part** (the time still needed): animals are often just starting, stopping or turning at the ends of a bout.
 
-So every animal gets 15 s if its clips have that much cruising. Animals with less than the minimum are flagged.
+**Strides, per animal (Dec 2026).** The target is in strides (default 18-20). Each animal's strides are turned into seconds with **its own stride period**: measured from its own step tracking once it has 10+ steps, or else the group's stride length (body lengths per stride) divided by the animal's speed. Slow animals step slowly (new *H. exemplaris*: 1.0-1.8 s per stride), so they get longer pieces and more seconds. Long bouts are split into segments of about 4 strides, 5 strides apart, kept at least 1 stride from each end of the bout and centred in it.
+
+Animals with less cruising (in all their clips) than their minimum get **no step tracking planned**; bouts they already have step tracking in stay in the plan.
 
 The plan is shown for each animal (✓ done, … started, ▸ to do, ✗ skipped), with the seconds planned, the seconds tracked, the seconds of cruising in all of its clips, its average speed while moving, and the speed of each bout. Animals without enough cruising for the minimum are listed at the end. You can change the minimum and maximum before the plan is made. trackBatch saves the plan in `step_tracking_plan.csv` (one row per bout: animal, clip, start, end, duration, speed, the cruise bout it comes from, status, sheet name).
 
