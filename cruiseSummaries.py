@@ -92,6 +92,7 @@ GAP_STRIDES = 5      # ... with about this many strides left untracked between s
 EDGE_STRIDES = 1     # segments stay at least this many strides away from the start and end of a bout,
                      # and are centred in it (Dec 2026: animals are just starting, stopping or turning there)
 PLAN_FILE = 'step_tracking_plan.csv'
+NO_PLAN = 'not enough cruising'  # plan status of an animal left out on purpose (one row, no bout)
 COUNTED = 'cruising (sec)'  # the seconds of the bout that are cruising: what counts toward the target
 PLAN_COLUMNS = ['individual', 'clip', 'start', 'end', 'duration', 'speed (bodylengths/sec)', 'cruise bout', 'status', 'sheet', COUNTED]
 SPEED = 'speed (bodylengths/sec)'
@@ -555,17 +556,30 @@ def savePlan(plan, file_name=PLAN_FILE):
         writer.writeheader()
         for row in planRows(plan):
             writer.writerow(dict(row, clip=os.path.basename(row['clip'])))
+        # animals with no bouts at all (not enough cruising, no step tracking yet) get one NO_PLAN row,
+        # so trackBatch knows they were left out on purpose and does not count them as missing
+        for animal in sorted(a for a, p in plan.items() if not p['bouts']):
+            writer.writerow({'individual': animal, 'status': NO_PLAN})
 
-def loadPlan(file_name=PLAN_FILE):
-    ''' the saved plan as a list of rows (dicts), or [] '''
+def loadPlan(file_name=PLAN_FILE, all_rows=False):
+    '''
+    the saved plan as a list of rows (dicts), or []
+    all_rows: also the NO_PLAN rows of animals left out on purpose (not bouts to track)
+    '''
     if not os.path.exists(file_name):
         return []
     with open(file_name, newline='') as f:
         rows = list(csv.DictReader(f))
+    if not all_rows:
+        rows = [row for row in rows if row.get('status') != NO_PLAN]
     for row in rows:
         for key in ['start', 'end', 'duration', SPEED]:
             row[key] = toFloat(row.get(key))
     return rows
+
+def planAnimals(file_name=PLAN_FILE):
+    ''' every animal in the saved plan, including those left out on purpose (NO_PLAN) '''
+    return set(row['individual'] for row in loadPlan(file_name, all_rows=True))
 
 def skippedBouts(file_name=PLAN_FILE):
     return {(row['clip'], round(row['start'], 3)) for row in loadPlan(file_name) if row['status'] == 'skipped'}
@@ -594,7 +608,7 @@ def currentPlan(file_name=PLAN_FILE):
 
 def setStatus(clip, start, status, file_name=PLAN_FILE):
     ''' change the status of one bout in the saved plan (e.g. to skipped) '''
-    rows = loadPlan(file_name)
+    rows = loadPlan(file_name, all_rows=True)
     for row in rows:
         if row['clip'] == os.path.basename(clip) and abs(row['start'] - start) < 1e-3:
             row['status'] = status
