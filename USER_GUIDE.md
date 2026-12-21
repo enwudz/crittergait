@@ -220,7 +220,7 @@ Clips are pooled by animal (the part of the file name before the underscore, as 
 
 **Strides, per animal (Dec 2026).** The target is in strides (default 18-20). Each animal's strides are turned into seconds with **its own stride period**: measured from its own step tracking once it has 10+ steps, or else the group's stride length (body lengths per stride) divided by the animal's speed. Slow animals step slowly (new *H. exemplaris*: 1.0-1.8 s per stride), so they get longer pieces and more seconds. Long bouts are split into segments of about 4 strides, 5 strides apart, kept at least 1 stride from each end of the bout and centred in it.
 
-So every animal gets 15 s if its clips have that much cruising. Animals with less than the minimum are flagged.
+Animals with less cruising (in all their clips) than their minimum get **no step tracking planned**; bouts they already have step tracking in stay in the plan.
 
 The plan is shown for each animal (✓ done, … started, ▸ to do, ✗ skipped), with the seconds planned, the seconds tracked, the seconds of cruising in all of its clips, its average speed while moving, and the speed of each bout. Animals without enough cruising for the minimum are listed at the end. You can change the minimum and maximum before the plan is made. trackBatch saves the plan in `step_tracking_plan.csv` (one row per bout: animal, clip, start, end, duration, speed, the cruise bout it comes from, status, sheet name).
 

@@ -50,8 +50,8 @@ above), then a second per bout, and so on, so the strides are spread over as man
 clips as possible. Each segment is its own row in the plan (and its own steptracking sheet).
 An animal with too little cruising for the target with gaps gets the gaps too (chosen last),
 so segments never cost an animal strides it needs.
-So each animal gets MAX_SECONDS if its clips have that much cruising; animals
-with less than MIN_SECONDS are flagged.
+So each animal gets MAX_SECONDS if its clips have that much cruising. Animals with less
+cruising than their minimum (in all their clips) get no step tracking planned (Dec 2026).
 Bouts marked 'skipped' in step_tracking_plan.csv (e.g. the legs could not be seen)
 are left out when the plan is made again, also when they already have step marks
 (their steptracking sheet stays in the Excel file).
@@ -366,6 +366,11 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
             candidates = [c for c in candidates if not c.get('gap')]
         candidates.sort(key=lambda c: (bool(c.get('gap')), c['round']))  # stable: speed order within a round
 
+        # Dec 2026 (Ian): an animal with less cruising in all its clips than its minimum gets no
+        # step tracking planned (bouts it already has step tracking in stay in the plan)
+        not_enough = available < min_seconds - 1e-6
+        if not_enough:
+            candidates = []
         total = sum(b['duration'] for b in tracked)
         chosen = []
         for c in candidates:
@@ -387,7 +392,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
         plan[animal] = {'bouts': bouts, 'total': round(total, 2), 'available': round(available, 2), 'speed': average,
                         'clips': len(clips_by_animal[animal]), 'period': period,
                         'period_how': periods[animal][1] if strides else 'group',
-                        'min_seconds': min_seconds, 'max_seconds': max_seconds}
+                        'min_seconds': min_seconds, 'max_seconds': max_seconds, 'not_enough': not_enough}
     return plan
 
 def averageMovingSpeed(infos):
@@ -549,8 +554,10 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
     if len(plan) == 0:
         print('\nNo analyzed clips here: run autoTracker (and analyzeTrack) first')
         return
-    print('\nStep tracking plan: ' + str(min_seconds) + '-' + str(max_seconds) + ' s of cruising for each animal,')
-    print('choosing the bouts closest to each animal\'s average speed while moving')
+    per_animal = any(p.get('period_how', 'group') != 'group' for p in plan.values())
+    print('\nStep tracking plan: ' + ('each animal\'s own target (below)' if per_animal else
+          str(min_seconds) + '-' + str(max_seconds) + ' s') + ' of cruising for each animal,')
+    print('choosing the bouts closest to each animal\'s average speed while moving (middle parts of long bouts)')
     print(cruiseDefinition())
     width = max(len(os.path.basename(b['clip'])) for b in planRows(plan)) if planRows(plan) else 20
     enough, short, todo_bouts = 0, [], 0
@@ -574,6 +581,9 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
                   speedText(b[SPEED]).rjust(8) + ' BL/s' + part)
         if p['total'] >= p.get('min_seconds', min_seconds) and len(todo) == 0:
             enough += 1
+        if p.get('not_enough'):
+            print('     not enough cruising ({:.1f} s, needs {} s): no step tracking planned'.format(
+                p['available'], p.get('min_seconds', min_seconds)))
         if p['total'] < p.get('min_seconds', min_seconds):
             short.append(animal)
             if len(p['bouts']) == 0:
