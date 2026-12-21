@@ -21,6 +21,13 @@ usage:
                                          leg_measures/<clip>_leg_measures_before_redo_<date>.csv and the old
                                          pictures are renamed ..._before_redo_<date>.png. Clips already redone
                                          are skipped, so you can quit (q) and pick up where you left off.
+    python legMeasure.py flagged         measure again, from scratch, the clips that combineClips flags
+                                         ("check ..." lines), 3 frames each (flagged 2 = 2 frames). Run it
+                                         in the folder where you ran combineClips. The old sheet and pictures
+                                         are kept as ..._before_flagfix_<date>. Clips already redone this way
+                                         are skipped (and listed if still flagged), so you can quit (q) and
+                                         pick up where you left off. Animals flagged against the other
+                                         animals are listed too; flagged all also redoes all their clips.
     python legMeasure.py summary         collect the measures of all clips here -> leg_measures.csv
 
 The frame: the animal is shown rotated head-up and zoomed in on its rear end. It starts
@@ -638,25 +645,25 @@ def combineMeasures(clips):
 
 #### main ######################################################################
 
-def setAsideOld(movie_file, excel_file):
-    ''' before a redo: the old sheet -> leg_measures/<clip>_leg_measures_before_redo_<date>.csv,
-    the old pictures -> ..._before_redo_<date>.png '''
+def setAsideOld(movie_file, excel_file, label='before_redo'):
+    ''' before a redo: the old sheet -> leg_measures/<clip>_leg_measures_<label>_<date>.csv,
+    the old pictures -> ..._<label>_<date>.png '''
     stem = os.path.splitext(os.path.basename(movie_file))[0]
-    tag = 'before_redo_' + pd.Timestamp.now().strftime('%Y%m%d_%H%M')
+    tag = label + '_' + pd.Timestamp.now().strftime('%Y%m%d_%H%M')
     os.makedirs(FOLDER, exist_ok=True)
     if measured(excel_file):
         pd.read_excel(excel_file, sheet_name=SHEET).to_csv(
             os.path.join(FOLDER, '{}_leg_measures_{}.csv'.format(stem, tag)), index=False)
     for picture in glob.glob(os.path.join(FOLDER, glob.escape(stem) + '_legs*.png')):
         name = os.path.basename(picture)
-        if 'before_redo' not in name:
+        if 'before_redo' not in name and 'before_flagfix' not in name:
             os.rename(picture, os.path.join(FOLDER, name[:-4] + '_' + tag + '.png'))
 
-def redone(movie_file):
+def redone(movie_file, label='before_redo'):
     stem = os.path.splitext(os.path.basename(movie_file))[0]
-    return bool(glob.glob(os.path.join(FOLDER, glob.escape(stem) + '_leg_measures_before_redo_*.csv')))
+    return bool(glob.glob(os.path.join(FOLDER, glob.escape(stem) + '_leg_measures_' + label + '_*.csv')))
 
-def measureClip(movie_file, add=False, frames=None):
+def measureClip(movie_file, add=False, frames=None, label='before_redo'):
     '''
     returns 'save', 'skip', 'quit' or 'no data'. add: keep the frames already measured and
     add frames until the clip has FRAMES_FEW_CLIPS. frames: a redo, from scratch, with this
@@ -700,7 +707,7 @@ def measureClip(movie_file, add=False, frames=None):
     result = stepper.run()
     if result in ['save', 'quit'] and stepper.kept:
         if frames:
-            setAsideOld(movie_file, excel_file)
+            setAsideOld(movie_file, excel_file, label)
         df = save(movie_file, excel_file, stepper, path_stats, pathtracking, add)
         values = dict(zip(df.measure, df.value))
         print('{}: {} new frame{}; L4 {:.0f} um, R4 {:.0f} um, bases {:.0f} um apart, {:.0f} degrees between the legs'
@@ -774,12 +781,72 @@ def redo(prefix, frames=FRAMES_FEW_CLIPS):
         if measureClip(m, frames=frames) == 'quit':
             break
 
+def flaggedClips():
+    '''
+    the leg measure flags that combineClips prints ("check ..."), for the clips in this folder.
+    Returns (flagged clips: [(movie, flags)], flagged animals: [(animal, flags, [movies])]);
+    animals are only listed for flags against the other animals, not for 'n clips flagged'
+    '''
+    import combineClips
+    clips, movie_of = [], {}
+    for movie, excel in combineClips.findClips():
+        if not (stepSheets(excel) and measured(excel)):
+            continue
+        identity = combineClips.clipIdentity(movie, excel)
+        clips.append((identity['clip'], identity['uniq_id'], excel))
+        movie_of[identity['clip']] = movie
+    per_clip, per_animal = combineMeasures(clips)
+    if not len(per_clip):
+        return [], []
+    flagged = [(movie_of[r.clip], r.flags) for r in per_clip.itertuples() if r.flags]
+    animals = []
+    for r in per_animal.itertuples():
+        own = [f for f in r.flags.split('; ') if f and not f.endswith(('clip flagged', 'clips flagged'))]
+        if own:
+            movies = [movie_of[c] for c in per_clip.loc[per_clip.individual == r.individual, 'clip']]
+            animals.append((r.individual, '; '.join(own), movies))
+    return flagged, animals
+
+def flagged(frames=FRAMES_FEW_CLIPS, with_animals=False):
+    label = 'before_flagfix'
+    clips, animals = flaggedClips()
+    print('{} clip{} flagged:'.format(len(clips), '' if len(clips) == 1 else 's'))
+    for m, flags in clips:
+        print('  {}{}: {}'.format(m, '  (redone already, still flagged)' if redone(m, label) else '', flags))
+    if animals:
+        print('{} animal{} flagged against the other animals{}:'.format(
+            len(animals), '' if len(animals) == 1 else 's',
+            ' (all their clips are redone too)' if with_animals else
+            ' (to redo all their clips too: python legMeasure.py flagged all)'))
+        for animal, flags, movies in animals:
+            print('  {} ({} clip{}): {}'.format(animal, len(movies), '' if len(movies) == 1 else 's', flags))
+    todo = [m for m, _ in clips]
+    if with_animals:
+        todo += [m for _, _, movies in animals for m in movies if m not in todo]
+    still = [m for m in todo if redone(m, label)]
+    todo = [m for m in todo if not redone(m, label)]
+    print('{} to redo ({} frame{} each){}'.format(len(todo), frames, '' if frames == 1 else 's',
+          '; {} redone already (to redo one again: python legMeasure.py <clip>)'.format(len(still)) if still else ''))
+    if not todo:
+        return
+    print('Pick frames where both rear legs are stretched out and clearly visible (n / p to look).')
+    for m in todo:
+        if measureClip(m, frames=frames, label=label) == 'quit':
+            break
+    print('Run combineClips again to see which flags are left.')
+
 def main(args):
     if args and args[0] == 'summary':
         summary()
         return
     if args and args[0] == 'more':
         more()
+        return
+    if args and args[0] == 'flagged':
+        rest = args[1:]
+        with_animals = 'all' in rest
+        numbers = [int(a) for a in rest if a.isdigit()]
+        flagged(numbers[0] if numbers else FRAMES_FEW_CLIPS, with_animals)
         return
     if args and args[0] == 'redo':
         if len(args) < 2:
