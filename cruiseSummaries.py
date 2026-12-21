@@ -87,7 +87,9 @@ GAP_STRIDES = 5      # ... with about this many strides left untracked between s
 EDGE_STRIDES = 1     # segments stay at least this many strides away from the start and end of a bout,
                      # and are centred in it (Dec 2026: animals are just starting, stopping or turning there)
 PLAN_FILE = 'step_tracking_plan.csv'
-PLAN_COLUMNS = ['individual', 'clip', 'start', 'end', 'duration', 'speed (bodylengths/sec)', 'cruise bout', 'status', 'sheet']
+CRUISING = 'cruising (s)'  # seconds of the bout inside cruise bouts: only these count toward the target
+PLAN_COLUMNS = ['individual', 'clip', 'start', 'end', 'duration', 'speed (bodylengths/sec)', 'cruise bout', 'status', 'sheet',
+                CRUISING]
 SPEED = 'speed (bodylengths/sec)'
 ########################
 
@@ -214,7 +216,16 @@ def findClips():
 def entry(info, start, end, bout, status, sheet=None):
     return {'individual': info['individual'], 'clip': info['clip'], 'start': round(start, 3), 'end': round(end, 3),
             'duration': round(end - start, 3), SPEED: round(boutSpeed(info, start, end), 3),
-            'cruise bout': bout, 'status': status, 'sheet': sheet or sheetName(start, end), 'info': info}
+            'cruise bout': bout, 'status': status, 'sheet': sheet or sheetName(start, end), 'info': info,
+            CRUISING: round(cruisingTime(info, start, end), 3)}
+
+def cruisingTime(info, start, end):
+    '''
+    seconds from start to end that are inside the clip's cruise bouts. Dec 2026 (Ian): only cruising
+    counts toward an animal's target, so step tracking done before the cruising rule changed counts
+    only for the part of it that is still cruising (the same rule for every taxon)
+    '''
+    return sum(max(0, min(end, e) - max(start, s)) for s, e in info['bouts'])
 
 def boutText(bout):
     return str(bout[0]) + '-' + str(bout[1])
@@ -360,7 +371,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
             c['round'] = seen.get(key, 0)
             seen[key] = c['round'] + 1
         # gaps between segments only when the animal needs them: after every segment
-        enough_without_gaps = sum(b['duration'] for b in tracked) + \
+        enough_without_gaps = sum(b[CRUISING] for b in tracked) + \
             sum(c['duration'] for c in candidates if not c.get('gap')) >= min_seconds
         if enough_without_gaps:
             candidates = [c for c in candidates if not c.get('gap')]
@@ -371,7 +382,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
         not_enough = available < min_seconds - 1e-6
         if not_enough:
             candidates = []
-        total = sum(b['duration'] for b in tracked)
+        total = sum(b[CRUISING] for b in tracked)  # only the cruising part of bouts tracked already
         chosen = []
         for c in candidates:
             room = max_seconds - total
@@ -506,9 +517,14 @@ def loadPlan(file_name=PLAN_FILE):
     with open(file_name, newline='') as f:
         rows = list(csv.DictReader(f))
     for row in rows:
-        for key in ['start', 'end', 'duration', SPEED]:
+        for key in ['start', 'end', 'duration', SPEED, CRUISING]:
             row[key] = toFloat(row.get(key))
     return rows
+
+def cruisingSeconds(row):
+    ''' a saved plan row's seconds of cruising (its duration, for a plan saved before Dec 2026) '''
+    value = toFloat(row.get(CRUISING))
+    return value if np.isfinite(value) else row['duration']
 
 def skippedBouts(file_name=PLAN_FILE):
     return {(row['clip'], round(row['start'], 3)) for row in loadPlan(file_name) if row['status'] == 'skipped'}
@@ -562,10 +578,10 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
     width = max(len(os.path.basename(b['clip'])) for b in planRows(plan)) if planRows(plan) else 20
     enough, short, todo_bouts = 0, [], 0
     for animal, p in plan.items():
-        tracked = sum(b['duration'] for b in p['bouts'] if b['status'] in ['done', 'started'])
+        tracked = sum(b[CRUISING] for b in p['bouts'] if b['status'] in ['done', 'started'])
         todo = [b for b in p['bouts'] if b['status'] == 'to do']
         todo_bouts += len(todo)
-        print('\n  ' + animal + '   {:.1f} s planned ({:.1f} s tracked)   {:.1f} s of cruising in {} clip{},'
+        print('\n  ' + animal + '   {:.1f} s of cruising planned ({:.1f} s tracked)   {:.1f} s of cruising in {} clip{},'
               ' average while moving {} body lengths/s'.format(p['total'], tracked, p['available'], p['clips'],
                                                  '' if p['clips'] == 1 else 's', speedText(p['speed'])))
         if p.get('period_how', 'group') != 'group':
@@ -576,6 +592,8 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
                 else '   (part of ' + b['cruise bout'] + ')'
             if b['cruise bout'] == 'not a cruise bout':
                 part = '   (not a cruise bout)'
+            if b['status'] in ['done', 'started'] and b[CRUISING] < b['duration'] - 0.05:
+                part += '   ({:.1f} s of it cruising: only that counts)'.format(b[CRUISING])
             print('     ' + MARKS[b['status']].ljust(10) + '  ' + os.path.basename(b['clip']).ljust(width) + '  ' +
                   (str(b['start']) + '-' + str(b['end'])).ljust(15) + '{:5.1f} s'.format(b['duration']) +
                   speedText(b[SPEED]).rjust(8) + ' BL/s' + part)

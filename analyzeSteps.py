@@ -539,6 +539,11 @@ def getSpeedForStep(step_data_df, pathtracking_df, pathstats_df):
     
     # make empty vector for cruising (i.e. not turning, not stopping)
     step_cruising = np.empty(len(downs), dtype=bool)
+
+    # Dec 2026 (Ian): a step counts as cruising only if it is inside a cruise bout from analyzeTrack
+    # (path_stats 'cruise bout timing'), so the same cruising rule is used for every taxon:
+    # bouts of 3+ s, no stops, no turns, not at the edge, and (group rule) not slower than the cruise speed
+    cruise_bouts = cruiseBoutTimes(pathstats_df)
     
     # go through each step (down)
     for i, step_start in enumerate(downs):
@@ -579,6 +584,9 @@ def getSpeedForStep(step_data_df, pathtracking_df, pathstats_df):
         turns_during_step = np.sum(turns[start_time_index:end_time_index])
         if stops_during_step > 0 or turns_during_step > 0:
             step_cruising[i] = False
+        elif cruise_bouts is not None:
+            step_cruising[i] = any(b_start - 1e-3 <= step_start and step_end <= b_end + 1e-3
+                                   for b_start, b_end in cruise_bouts)
         else:
             step_cruising[i] = True
             
@@ -604,6 +612,24 @@ def getSpeedForStep(step_data_df, pathtracking_df, pathstats_df):
     step_data_df['average_critter_length'] = step_critterlengths
  
     return step_data_df
+
+def cruiseBoutTimes(pathstats_df):
+    '''
+    the cruise bouts of a clip as [(start, end)] in seconds, from the 'cruise bout timing' row
+    of its path_stats sheet ('1.2-5.6;8.0-12.3'); [] if it has no cruise bouts,
+    None if path_stats has no such row (an old file: then only stops and turns are used)
+    '''
+    rows = pathstats_df[pathstats_df['path parameter'] == 'cruise bout timing'].values
+    if len(rows) == 0:
+        return None
+    bouts = []
+    for bout in str(rows[0][1]).split(';'):
+        try:
+            start, end = [float(x) for x in bout.strip().split('-')]
+            bouts.append((start, end))
+        except ValueError:
+            pass
+    return bouts
 
 def combineSteptracking(excel_file):
     

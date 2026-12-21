@@ -603,8 +603,9 @@ def runPlan(step):
         for i, row in enumerate(plan):
             if row['individual'] != animal:
                 animal = row['individual']
-                total = sum(r['duration'] for r in plan if r['individual'] == animal and r['status'] != 'skipped')
-                print('  ' + animal + '  (' + str(round(total, 1)) + ' s)')
+                total = sum(cruiseSummaries.cruisingSeconds(r) for r in plan
+                            if r['individual'] == animal and r['status'] != 'skipped')
+                print('  ' + animal + '  (' + str(round(total, 1)) + ' s of cruising)')
             print('  ' + str(i + 1).rjust(4) + '  ' + cruiseSummaries.MARKS[row['status']].ljust(10) + '  ' +
                   row['clip'].ljust(width) + '  ' + (str(row['start']) + '-' + str(row['end'])).ljust(15) +
                   '{:5.1f} s'.format(row['duration']) +
