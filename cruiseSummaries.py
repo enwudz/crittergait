@@ -52,6 +52,8 @@ above), then a second per bout, and so on, so the strides are spread over as man
 clips as possible. Each segment is its own row in the plan (and its own steptracking sheet).
 An animal with too little cruising for the target with gaps gets the gaps too (chosen last),
 so segments never cost an animal strides it needs.
+The rest of a partly tracked bout can still be planned (Dec 2026): segments GAP_STRIDES strides away
+from the tracked part and EDGE_STRIDES from the ends of the bout, and, for animals that need them, the gaps.
 So each animal gets MAX_SECONDS if its clips have that much cruising. Animals with less
 cruising than their minimum (in all their clips) get no step tracking planned (Dec 2026).
 Bouts marked 'skipped' in step_tracking_plan.csv (e.g. the legs could not be seen)
@@ -259,12 +261,34 @@ def segments(start, end, period, segment_strides=SEGMENT_STRIDES, gap_strides=GA
     lo, hi = start + edge, end - edge
     if hi - lo < minPiece(period):
         lo, hi = start, end
+    return layOut(lo, hi, period, length, gap)
+
+def layOut(lo, hi, period, length, gap):
+    ''' as many segments (length seconds, gap seconds apart) as fit between lo and hi, centred '''
     parts, t = [], lo
     while t + minPiece(period) <= hi + 1e-9:
         parts.append((t, min(t + length, hi)))
         t += length + gap
     shift = (hi - parts[-1][1]) / 2 if parts else 0  # split what is left over between the two ends
     return [(round(s + shift, 3), round(e + shift, 3)) for s, e in parts]
+
+def restOfBout(start, end, period, taken, segment_strides=SEGMENT_STRIDES, gap_strides=GAP_STRIDES):
+    '''
+    what can still be tracked in a cruise bout that is partly tracked (or partly skipped) already.
+    taken: [(start, end)] of those parts. Returns (segments, gaps), each a list of (start, end):
+    segments: like segments(), and also gap_strides strides away from the parts already taken
+    gaps: the other free stretches (for animals that need them), EDGE_STRIDES from the ends of the bout
+    '''
+    if period is None or not (np.isfinite(period) and period > 0) or segment_strides <= 0:
+        return [], []
+    length, gap, edge = segment_strides * period, gap_strides * period, EDGE_STRIDES * period
+    parts, lo = [], start + edge
+    for s, e in sorted(taken):
+        parts.extend(layOut(lo, s - gap, period, length, gap))
+        lo = max(lo, e + gap)
+    parts.extend(layOut(lo, end - edge, period, length, gap))
+    free = [(s, min(e, round(end - edge, 3))) for s, e in gaps(start + edge, end - edge, sorted(list(taken) + parts))]
+    return parts, [(s, e) for s, e in free if e - s >= minPiece(period)]
 
 def middlePart(start, end, length):
     ''' the middle length seconds of a bout '''
@@ -302,7 +326,8 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
         skipped = skippedBouts()
     group_period = period
     skipped_sheets = skippedSheets()  # skipped bouts that already have step marks
-    saved_times = {(row['clip'], row['sheet']): (row['start'], row['end']) for row in loadPlan()}
+    saved_plan = loadPlan()
+    saved_times = {(row['clip'], row['sheet']): (row['start'], row['end']) for row in saved_plan}
     clips_by_animal = {}
     for f in movie_files:
         info = readClip(f)
@@ -325,7 +350,8 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
         for info in clips_by_animal[animal]:
             available += sum(e - s for s, e in info['bouts'])
             # bouts with step tracking already
-            tracked_ranges = []
+            tracked_ranges = []  # whole seconds, from the sheet names
+            taken = []           # the same bouts, with their exact times if they are known
             for sheet, legs_marked in sorted(info['sheets'].items()):
                 low, high = sheetRange(sheet)
                 start, end, bout = low, high, 'not a cruise bout'
@@ -337,6 +363,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                 if saved:  # exact times of a part of a bout, from the saved plan
                     start, end = saved
                 tracked_ranges.append((low, high + 1))
+                taken.append((start, end) if saved else (low, high + 1))
                 if (os.path.basename(info['clip']), sheet) in skipped_sheets or \
                         (os.path.basename(info['clip']), round(start, 3)) in skipped:
                     # skipped after tracking: the sheet stays in the Excel file, but the bout is left out
@@ -346,22 +373,31 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                 tracked.append(entry(info, start, end, bout, status, sheet))
             # the other bouts
             for s, e in info['bouts']:
-                parts = segments(s, e, period)
-                if len(parts) == 1 and any(s < high and e > low for low, high in tracked_ranges):
-                    continue  # (part of) this bout is tracked already
-                pieces = [(ps, pe, False) for ps, pe in parts]
-                if len(parts) > 1:
-                    pieces += [(ps, pe, True) for ps, pe in gaps(s, e, parts, min_piece)]
+                taken_here = [(low, high) for low, high in taken if s < high and e > low]
+                partly = len(taken_here) > 0
+                if partly:
+                    # part of this bout is tracked already: the rest can still be tracked (Dec 2026)
+                    saved_skips = [row for row in saved_plan if row['status'] == 'skipped'
+                                   and row['clip'] == os.path.basename(info['clip'])
+                                   and s < row['end'] and e > row['start']
+                                   and row['sheet'] not in info['sheets']]
+                    for row in saved_skips:  # skipped parts stay skipped, and are not offered again
+                        passed_over.append(entry(info, row['start'], row['end'], boutText((s, e)), 'skipped', row['sheet']))
+                    parts, free = restOfBout(s, e, period, taken_here + [(row['start'], row['end']) for row in saved_skips])
+                else:
+                    parts = segments(s, e, period)
+                    free = gaps(s, e, parts, min_piece) if len(parts) > 1 else []
+                pieces = [(ps, pe, False) for ps, pe in parts] + [(ps, pe, True) for ps, pe in free]
                 for ps, pe, is_gap in pieces:
                     if pe - ps < min_piece - 1e-6:
                         continue  # too short to be worth tracking (MIN_PIECE_STRIDES)
-                    if any(ps < high and pe > low for low, high in tracked_ranges):
-                        continue  # this segment (or the bout around it) is tracked already
+                    if not partly and any(ps < high and pe > low for low, high in tracked_ranges):
+                        continue  # tracked already
                     if (os.path.basename(info['clip']), round(ps, 3)) in skipped:
                         passed_over.append(entry(info, ps, pe, boutText((s, e)), 'skipped'))
                         continue
                     c = entry(info, ps, pe, boutText((s, e)), 'to do')
-                    c['segment_of'] = (info['clip'], s) if len(parts) > 1 else None
+                    c['segment_of'] = (info['clip'], s) if len(parts) > 1 or partly else None
                     c['gap'] = is_gap
                     candidates.append(c)
 
