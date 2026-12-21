@@ -118,7 +118,7 @@ The full pipeline, every setting, the tracking statuses and the known limits are
 | Prepare videos | `clipMarker.py` (mark clips in the video, with suggestions), `splitMovie.py`, `timeStamper.py`, `initializeClip.py` |
 | Track the path | `autoTracker.py`, `clickerTracker.py`, `analyzeTrack.py` |
 | Measure the animal | `batchclipManualMeasurements.py` (frame chosen automatically), `manualCritterMeasurement.py`, `measureImage.py`, `grabCritter.py` |
-| Steps and coordination | `cruiseSummaries.py` (choose bouts), `frameStepper.py`, `analyzeSteps.py`, `coordination.py`, `combineCoordination.py` |
+| Steps and coordination | `cruiseSummaries.py` (choose bouts), `stepProgress.py` (strides tracked and possible per animal), `frameStepper.py`, `analyzeSteps.py`, `coordination.py`, `combineCoordination.py` |
 | Combine and compare | `combineClips.py`, `critterPortraits.py` (one picture per animal), `compareGroups.py` |
 | Plots and movies | `plotClip.py`, `demoTracking.py`, `rotaZoomer.py`, `boxWalker.py`, `walkaPalooza.py`, `legAnimator.py`, `makeMovieFromImages.py` |
 | Simulation | `stepSimulator.py`, `griddedICPs.py` |
