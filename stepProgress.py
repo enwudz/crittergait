@@ -22,12 +22,14 @@ Strides are counted as in cruiseSummaries (trackBatch step 8), so the numbers ag
                3 strides (or 3 s) are left out. If only some legs of a bout are marked, the
                strides expected from finishing it are here too
     potential  tracked + left
+The table also shows each animal's cruise bouts, seconds of cruising, stride period and frame rate (fps).
 Bouts marked skipped in the plan (e.g. the legs could not be seen) are not counted.
 The plan leaves gaps between pieces of long bouts and stops at 20 strides per animal, so it
 usually asks for much less than the potential.
 """
 
 import os
+import zipfile
 
 import numpy as np
 
@@ -95,15 +97,26 @@ def frameRates(infos):
             rates.add(int(round(1 / np.mean(steps))))
     return ','.join(str(r) for r in sorted(rates)) or '-'
 
+def canRead(file_name):
+    ''' False if a file cannot be opened as an Excel file, e.g. it is still only in the cloud (OneDrive) '''
+    try:
+        with open(file_name, 'rb') as f:
+            return zipfile.is_zipfile(f)
+    except OSError:
+        return False
+
 def folderProgress(movie_files=None):
-    ''' ({animal: animalProgress}, [clips that are not analyzed yet]) for the clips in this folder '''
+    '''
+    ({animal: animalProgress}, [clips not analyzed yet], [clips whose Excel file could not be read])
+    for the clips in this folder
+    '''
     if movie_files is None:
         movie_files = cs.findClips()
-    clips_by_animal, not_analyzed = {}, []
+    clips_by_animal, not_analyzed, unreadable = {}, [], []
     for f in movie_files:
         info = cs.readClip(f)
         if info is None:
-            not_analyzed.append(f)
+            (not_analyzed if canRead(os.path.splitext(f)[0] + '.xlsx') else unreadable).append(f)
         else:
             clips_by_animal.setdefault(info['individual'], []).append(info)
     saved_times = {(row['clip'], row['sheet']): (row['start'], row['end']) for row in cs.loadPlan()}
@@ -112,24 +125,24 @@ def folderProgress(movie_files=None):
     periods = cs.animalPeriods(clips_by_animal, speeds, cs.stridePeriod(movie_files)[0])
     progress = {a: animalProgress(clips_by_animal[a], periods[a][0], saved_times, skipped, skipped_sheets)
                 for a in sorted(clips_by_animal)}
-    return progress, not_analyzed
+    return progress, not_analyzed, unreadable
 
 def statusText(p, target=cs.MIN_STRIDES):
     if p['tracked'] >= target:
         return '✓ enough'
     if p['potential'] < target:
-        return '✗ too little cruising for ' + str(target)
+        return '✗ too little cruising' if p['bouts'] else '✗ no cruising'
     return '… in progress' if p['sheets'] else '▸ not started'
 
-def printProgress(progress, not_analyzed, target=cs.MIN_STRIDES):
+def printProgress(progress, not_analyzed, unreadable, target=cs.MIN_STRIDES):
     width = max([len(a) for a in progress] + [len('animal')])
     print('\nStep tracking progress in ' + os.path.basename(os.getcwd()) +
           ' (strides while cruising; at least ' + str(target) + ' per animal)\n')
     print('  ' + 'animal'.ljust(width) + '  tracked   left  potential   bouts  cruising  stride  fps    status')
     for animal, p in progress.items():
         period = '{:.2f} s'.format(p['period']) if np.isfinite(p['period']) else '-'
-        print('  ' + animal.ljust(width) + '{:>9g}{:>7.0f}{:>11.0f}{:>8d}{:>8.0f} s'.format(
-            p['tracked'], p['left'], p['potential'], p['bouts'], p['cruising']) +
+        print('  ' + animal.ljust(width) + '{:>9g}{:>7d}{:>11d}{:>8d}{:>8.0f} s'.format(
+            p['tracked'], int(p['left'] + 0.5), int(p['potential'] + 0.5), p['bouts'], p['cruising']) +
             period.rjust(8) + '  ' + p['fps'].ljust(5) + '  ' + statusText(p, target))
     enough = sum(p['tracked'] >= target for p in progress.values())
     never = sum(p['potential'] < target and p['tracked'] < target for p in progress.values())
@@ -138,12 +151,22 @@ def printProgress(progress, not_analyzed, target=cs.MIN_STRIDES):
     print('{:g} strides tracked, of about {:.0f} possible'.format(
         sum(p['tracked'] for p in progress.values()), sum(p['potential'] for p in progress.values())))
     if not_analyzed:
-        print('Left out, no path_stats sheet or not readable ({}): {}'.format(len(not_analyzed), ', '.join(not_analyzed)))
+        print('\nNot analyzed yet, so not counted (run trackBatch steps 3 and 5): ' + ', '.join(not_analyzed))
+    if unreadable:
+        print('\nCAREFUL: {} Excel file{} could not be read, so the numbers above are too low. If this is OneDrive,'
+              '\nright-click the folder in Finder, choose "Always Keep on This Device", and run this again when it is done:'
+              '\n  {}{}'.format(len(unreadable), '' if len(unreadable) == 1 else 's', ', '.join(unreadable[:10]),
+                             ', ... and ' + str(len(unreadable) - 10) + ' more' if len(unreadable) > 10 else ''))
 
 def main():
     movie_files = cs.findClips()
     if len(movie_files) == 0:
         print('\nNo clips with an Excel file in this folder. Go to the folder that has the clips, and try again.')
+        return
+    try:
+        cs.loadPlan()
+    except OSError:
+        print('\n' + cs.PLAN_FILE + ' could not be read. If this is OneDrive, wait until it has downloaded, and try again.')
         return
     print('\nReading ' + str(len(movie_files)) + ' clips ...')
     printProgress(*folderProgress(movie_files))
