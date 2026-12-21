@@ -224,7 +224,7 @@ def animalsNotInPlan(files):
     ''' animals with cruise bouts in their analyzed clips that are not in the step tracking plan '''
     analyzed = set(cruiseSummaries.individualID(f) for f in files
                    if clipStatus(f)['analyzed'] and (cruiseSummaries.readClip(f) or {}).get('bouts'))
-    return analyzed - set(row['individual'] for row in cruiseSummaries.loadPlan())
+    return analyzed - cruiseSummaries.planAnimals()  # animals left out on purpose (not enough cruising) count as in it
 
 def needsStep(movie_file, done_key, needs_key):
     status = clipStatus(movie_file)
@@ -278,7 +278,7 @@ def mainMenu():
                 ready = sum(clipStatus(f)[needs_key] for f in files)
                 note = (str(ready) + ' clips') if ready else ''
             elif script == 'cruiseSummaries.py':
-                animals = len(set(row['individual'] for row in cruiseSummaries.loadPlan()))
+                animals = len(cruiseSummaries.planAnimals())
                 note = ('plan: ' + str(animals) + ' animals') if animals else ('no plan yet' if todo else '')
                 if animals and todo:
                     note += ', ' + str(todo) + ' not in it yet'
