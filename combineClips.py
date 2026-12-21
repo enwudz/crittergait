@@ -13,8 +13,9 @@ Combine the data from every clip in this folder into one excel file,
     step_timing      one row per step, from every clip (from frameStepper / analyzeSteps)
     step_summaries   one row per individual: average step parameters while cruising
     gait_summaries   one row per individual: % of time in each gait style,
-                     and coordination strength
+                     and coordination strength and consistency, while cruising
     gait_speeds      one row per frame with gait data, from every clip
+                     ('cruising' = the frame is inside a cruise bout)
     coordination     one row per individual: coordination of the legs (combineCoordination.py)
     leg_measures     one row per clip: rear leg measures (legMeasure.py), with flags
     leg_summaries    one row per individual: the mean of its clips' leg measures, with flags
@@ -206,10 +207,34 @@ def addSteps(pool, uid, steps, coordinated_legs, special_legs):
     pool.add(uid, 'metachronal lag ratio', lr_ratio)
     for key, column in [('mcl ratio per step', 'mcl_LR_ratio'), ('L3 bearing change', 'L3_bearing_change')]:
         if column in steps.columns:
-            pool.add(uid, key, gaitFunctions.omitNan(steps[column].values))
+            pool.add(uid, key, gaitFunctions.omitNan(cruising[column].values))
+
+def cruisingGaitFrames(gaits, movie, excel):
+    '''
+    True for each row of a clip's gait_styles that is inside a cruise bout (the same rule as
+    cruising_during_step in analyzeSteps). Clips without cruise bout timing (older analyzeTrack):
+    True for frames with no stop and no turn, which is what analyzeSteps does for those clips.
+    '''
+    times = gaits['frametimes'].values.astype(float)
+    path_stats = gaitFunctions.readSheet(excel, 'path_stats')
+    inside = gaitFunctions.cruiseFrames(times, path_stats) if path_stats is not None else None
+    if inside is not None:
+        return inside
+    path, _ = gaitFunctions.loadTrackedPath(movie)
+    if path is None or not {'times', 'stops', 'turns'}.issubset(path.columns):
+        print(' ... cannot tell which frames are cruising (run analyzeTrack.py): gait styles of this clip left out')
+        return np.zeros(len(gaits), dtype=bool)
+    print(' ... no cruise bout timing (older analyzeTrack): using frames with no stop and no turn')
+    moving = (path['stops'].values == 0) & (path['turns'].values == 0)
+    nearest = np.abs(path['times'].values.astype(float)[None, :] - times[:, None]).argmin(axis=1)
+    return moving[nearest]
 
 def addGaits(pool, uid, gaits):
-    ''' frames in each gait style, and coordination strength, for one clip '''
+    '''
+    frames in each gait style, and coordination strength, for one clip: only frames while cruising
+    (the strength of a bout of tetrapod or tripod is saved in its first frame, so that frame decides)
+    '''
+    gaits = gaits[gaits['cruising']]
     pool.add(uid, 'gait frames', len(gaits))
     for column_name, (column, style) in GAIT_STYLES.items():
         pool.add(uid, column_name, np.count_nonzero(gaits[column].values == style) if column in gaits.columns else 0)
@@ -308,7 +333,8 @@ def stepSummaries(pool, step_timing):
         row['Bearing change per L3 step'] = pool.mean(uid, 'L3 bearing change')
         # average size of the left-right metachronal lag ratio, over all L3 steps
         if 'mcl_LR_ratio' in step_timing.columns:
-            ratios = step_timing.loc[step_timing['uniq_id'] == uid, 'mcl_LR_ratio'].values.astype(float)
+            of_animal = (step_timing['uniq_id'] == uid) & (step_timing['cruising_during_step'] == True)
+            ratios = step_timing.loc[of_animal, 'mcl_LR_ratio'].values.astype(float)
             row['Abs MCL Ratio per L3'] = quietMean(np.abs(ratios), nan=True)
         rows.append(row)
     return pd.concat([pd.DataFrame(idColumns(ids, with_date=False)), pd.DataFrame(rows)], axis=1)
@@ -394,7 +420,8 @@ def main(saveExcel=True, portraits=True):
             addSteps(pool, uid, steps, coordinated_legs, special_legs)
 
         if gaits is not None:
-            gaits = gaits[gaits['coordinated_icps'] != 'no data']  # only frames with gait data
+            gaits = gaits[gaits['coordinated_icps'] != 'no data'].copy()  # only frames with gait data
+            gaits['cruising'] = cruisingGaitFrames(gaits, movie, excel)
             gait_frames.append(labelled(gaits, identity))
             addGaits(pool, uid, gaits)
 
@@ -406,8 +433,12 @@ def main(saveExcel=True, portraits=True):
 
     # how consistently the legs are coordinated, for each individual
     if species in HEXAPODS and len(step_timing) and len(gait_speeds):
+        # only cruising: no legs swinging in the other frames (kept as empty frames, so that swings
+        # in two different cruise bouts are never joined into one)
+        cruising_gaits = gait_speeds.copy()
+        cruising_gaits['swinging_leg'] = cruising_gaits['swinging_leg'].where(cruising_gaits['cruising'], '')
         for icp in ['tetrapod', 'tripod']:
-            gait_summaries = gaitFunctions.coordinationComboConsistency(gait_speeds, gait_summaries, species, icp)
+            gait_summaries = gaitFunctions.coordinationComboConsistency(cruising_gaits, gait_summaries, species, icp)
 
     # coordination of the legs for each individual (combineCoordination.py)
     coordination = pd.DataFrame()
