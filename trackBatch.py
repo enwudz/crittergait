@@ -173,7 +173,7 @@ def getMovies():
 DIVIDE = '1   DIVIDE ORIGINAL VIDEOS INTO CLIPS'
 MOTION = '2a  TRACK MOTION IN THE CLIPS'
 STEPPING = '2b  TRACK STEPS IN CRUISE BOUTS (' + str(cruiseSummaries.MIN_STRIDES) + '-' + \
-           str(cruiseSummaries.MAX_STRIDES) + ' strides per animal)'
+           str(cruiseSummaries.MAX_STRIDES) + ' completed steps per animal)'
 
 # each step: menu key, script, short label, what it does, section,
 #   which files it works on, status that means 'done', status needed first
@@ -554,14 +554,14 @@ def reportFlagged(files):
 def choosePlan():
     '''
     choose the cruise bouts to track steps in, so each animal gets MIN_STRIDES -
-    MAX_STRIDES strides of step tracking (cruiseSummaries), and save the plan.
+    MAX_STRIDES completed steps while cruising (cruiseSummaries), and save the plan.
     Strides become seconds with each animal's own stride period (cruiseSummaries.animalPeriods).
     Type e.g. 18-35 s to give seconds instead.
     '''
-    print('\nchoose bouts: for each animal, cruise bouts with step tracking already count first;')
+    print('\nchoose bouts: for each animal, the completed cruising steps it already has count first;')
     print('then the bouts closest to the animal\'s average speed while moving are added, up to the maximum')
     print('(a bout too long to fit gives just its middle part).')
-    entry = input('Strides of step tracking per animal, min-max [' + str(cruiseSummaries.MIN_STRIDES) + '-' +
+    entry = input('Completed steps per animal, min-max [' + str(cruiseSummaries.MIN_STRIDES) + '-' +
                   str(cruiseSummaries.MAX_STRIDES) + '] (add s for seconds): ').strip()
     low, high = cruiseSummaries.MIN_STRIDES, cruiseSummaries.MAX_STRIDES
     seconds = entry.lower().rstrip().endswith('s')
@@ -575,7 +575,8 @@ def choosePlan():
         strides = (low, high)
         low, high, period, how = cruiseSummaries.strideSeconds(low, high, clips())
         print(cruiseSummaries.strideText(strides[0], strides[1], period, how))
-        print('... so about ' + str(low) + '-' + str(high) + ' s per animal (each animal uses its own stride period)')
+        print('... so at least ' + str(low) + ' s of cruising per animal, plus about one stride for each piece tracked')
+        print('(each animal uses its own stride period)')
     plan = cruiseSummaries.makePlan(clips(), low, high, strides=None if seconds else strides)
     cruiseSummaries.printPlan(plan, low, high)
     if len(plan) == 0:
@@ -603,12 +604,12 @@ def runPlan(step):
         for i, row in enumerate(plan):
             if row['individual'] != animal:
                 animal = row['individual']
-                total = sum(cruiseSummaries.counted(r) for r in plan if r['individual'] == animal and r['status'] != 'skipped')
-                print('  ' + animal + '  (' + str(round(total, 1)) + ' s)')
+                print('  ' + animal + '  ({:g} completed steps)'.format(cruiseSummaries.animalSteps(plan, animal)))
             print('  ' + str(i + 1).rjust(4) + '  ' + cruiseSummaries.MARKS[row['status']].ljust(10) + '  ' +
                   row['clip'].ljust(width) + '  ' + (str(row['start']) + '-' + str(row['end'])).ljust(15) +
                   '{:5.1f} s'.format(row['duration']) +
-                  cruiseSummaries.speedText(row.get(cruiseSummaries.SPEED, float('nan'))).rjust(8) + ' BL/s')
+                  cruiseSummaries.speedText(row.get(cruiseSummaries.SPEED, float('nan'))).rjust(8) + ' BL/s' +
+                  cruiseSummaries.stepText(row))
         todo = [i for i, row in enumerate(plan) if row['status'] == 'started'] + \
                [i for i, row in enumerate(plan) if row['status'] == 'to do']
         if todo:

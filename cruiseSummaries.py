@@ -7,16 +7,24 @@ Rewritten Nov 2026
 @author: iwoods
 
 Choose the cruise bouts to track steps in (with frameStepper), so that each animal
-gets up to MAX_STRIDES strides (at least MIN_STRIDES) of step tracking during cruising.
+gets up to MAX_STRIDES completed steps (at least MIN_STRIDES) during cruising.
 
 usage:
     python cruiseSummaries.py               show the plan for the clips in this folder,
                                             and save it to step_tracking_plan.csv
-    python cruiseSummaries.py 18 20         the same, aiming for 18-20 strides per animal
-    python cruiseSummaries.py 18 20 s       the same, in seconds instead of strides
+    python cruiseSummaries.py 18 20         the same, aiming for 18-20 completed steps per animal
+    python cruiseSummaries.py 18 20 s       the same, in seconds instead of steps
+
+Completed steps, not seconds (Dec 21 2026): an animal's progress is the number of completed
+cruising steps in its tracked sheets: for each of legs 1-3 (both sides), the whole step cycles (touch-down,
+lift-off, next touch-down) whose stance is inside a cruise bout, added up over its sheets; then the median
+of those six legs (animalSteps). This is the same rule as cruising_during_step in analyzeSteps. A tracked
+piece starts and ends in the middle of a stride, so a piece N strides long gives only about
+N - STEPS_LOST_PER_PIECE completed steps, and bouts to do are counted that way too (expectedSteps).
+Before, cruising seconds / stride period was used, which overstated animals tracked in many short pieces.
 
 Strides, not seconds (Dec 2026): slow species step slowly, so the same number of seconds
-gives them fewer strides. The target in strides is turned into seconds for EACH ANIMAL:
+gives them fewer strides. Strides are turned into seconds for EACH ANIMAL:
 seconds = strides x that animal's stride period (animalPeriods): measured from its own step
 tracking (legs 1-3: median time from one touch-down to the next), or, before it has enough,
 the group's stride length in body lengths / the animal's average speed. Slow animals of one
@@ -29,19 +37,20 @@ folder (trackBatch step 5, then g), so the speed threshold comes from the averag
 speed of all the animals in the folder.
 
 Clips are pooled by animal (analyzeTrack.individualID: the part of the file name
-before the underscore), so the seconds add up across all of an animal's clips:
+before the underscore), so the steps add up across all of an animal's clips:
 most clips have less than 10 s of cruising, and the plan usually combines bouts
 from several clips. For each animal:
   1. bouts that already have step tracking (a steptracking sheet) count first, but only their
-     seconds inside cruise bouts (Dec 2026, Ian: only cruising counts, the same for every species;
-     tracked seconds slower than the group cruise speed, or with stops or turns, count as 0)
+     completed steps inside cruise bouts (Dec 2026, Ian: only cruising counts, the same for every species;
+     steps slower than the group cruise speed, or with stops or turns, count as 0). A bout with only
+     some legs marked counts as what it should give when it is finished
   2. the other bouts are ranked by how close their speed is to the animal's
      average speed while moving (every frame of all its clips in which it is not
      stopped, in body lengths / sec: the speed the group cruise speed is based on),
      so the steps tracked are typical of how that animal walks
-  3. in that order, whole bouts are added while they fit within MAX_SECONDS;
-     a bout too long to fit gives just the part (MAX_SECONDS minus what is planned,
-     at least MIN_PIECE seconds) from the middle of the bout
+  3. in that order, whole bouts are added while their expected steps fit within MAX_STRIDES;
+     a bout too long to fit gives just the part still needed (at least MIN_PIECE seconds)
+     from the middle of the bout
 Short pieces (Dec 2026): bouts, segments and gaps shorter than MIN_PIECE_STRIDES strides
 (and MIN_PIECE seconds) are left out; already tracked bouts still count.
 Segments (Dec 2026): a cruise bout longer than one segment plus one gap (SEGMENT_STRIDES +
@@ -54,8 +63,8 @@ An animal with too little cruising for the target with gaps gets the gaps too (c
 so segments never cost an animal strides it needs.
 The rest of a partly tracked bout can still be planned (Dec 2026): segments GAP_STRIDES strides away
 from the tracked part and EDGE_STRIDES from the ends of the bout, and, for animals that need them, the gaps.
-So each animal gets MAX_SECONDS if its clips have that much cruising. Animals with less
-cruising than their minimum (in all their clips) get no step tracking planned (Dec 2026).
+So each animal gets MAX_STRIDES steps if its clips have that much cruising. Animals with less
+cruising than their minimum (MIN_STRIDES x their stride period, in all their clips) get no step tracking planned (Dec 2026).
 Bouts marked 'skipped' in step_tracking_plan.csv (e.g. the legs could not be seen)
 are left out when the plan is made again, also when they already have step marks
 (their steptracking sheet stays in the Excel file). They always stay in the plan as skipped,
@@ -73,8 +82,10 @@ import sys
 import numpy as np
 
 ## PARAMETERS TO ADJUST
-MIN_STRIDES = 18   # step tracking during cruising: the least that is enough for an animal ...
+MIN_STRIDES = 18   # completed steps during cruising: the least that is enough for an animal ...
 MAX_STRIDES = 20   # ... and the amount to aim for, when the cruising is there (Dec 13 2026: 20 for all taxa, from 5+ pieces of ~10 s)
+STEPS_LOST_PER_PIECE = 1  # a tracked piece N strides long gives about N - 1 completed steps per leg: it starts
+                          # and ends in the middle of a stride (Dec 21 2026)
 STRIDE_LENGTH = 0.28  # body lengths per stride, for an estimate before any steps are tracked
                       # (median of Milnesium, Ramazzottius and H. exemplaris, Dec 2026)
 MIN_SECONDS = 18   # the same in seconds, for plans made in seconds
@@ -93,8 +104,10 @@ EDGE_STRIDES = 1     # segments stay at least this many strides away from the st
                      # and are centred in it (Dec 2026: animals are just starting, stopping or turning there)
 PLAN_FILE = 'step_tracking_plan.csv'
 NO_PLAN = 'not enough cruising'  # plan status of an animal left out on purpose (one row, no bout)
-COUNTED = 'cruising (sec)'  # the seconds of the bout that are cruising: what counts toward the target
-PLAN_COLUMNS = ['individual', 'clip', 'start', 'end', 'duration', 'speed (bodylengths/sec)', 'cruise bout', 'status', 'sheet', COUNTED]
+COUNTED = 'cruising (sec)'  # the seconds of the bout that are cruising (what counts when a plan is made in seconds)
+STEPS = 'steps'  # completed cruising steps in the bout (median of legs 1-3), or, for a bout to do, about how many to expect
+WAVE_LEGS = ['L1', 'L2', 'L3', 'R1', 'R2', 'R3']  # the legs whose steps are counted
+PLAN_COLUMNS = ['individual', 'clip', 'start', 'end', 'duration', 'speed (bodylengths/sec)', 'cruise bout', 'status', 'sheet', COUNTED, STEPS]
 SPEED = 'speed (bodylengths/sec)'
 ########################
 
@@ -125,7 +138,7 @@ def readExcel(movie_file):
     '''
     what we need from a clip's excel file:
     {'clip', 'individual', 'bouts': [(start, end)], 'sheets': {sheet: legs marked}, 'num_legs',
-     'times', 'speeds' (body lengths / sec in each frame, from the pathtracking sheet)}
+     'steps': {sheet: {leg: completed cruising steps}} for legs 1-3, 'times', 'speeds' (body lengths / sec in each frame, from the pathtracking sheet)}
     or None if the clip has no path_stats sheet (not analyzed yet)
     '''
     import openpyxl
@@ -171,27 +184,29 @@ def readExcel(movie_file):
                     # moving = not stopped (the last frame has no speed), as in analyzeTrack.movingSpeeds
                     moving = data[:, 3] == 0
                     moving[-1] = False
-        sheets, step_periods = {}, []
+        sheets, step_periods, steps = {}, [], {}
         for sheet in wb.sheetnames:
             if sheetRange(sheet) is None:
                 continue
-            legs = set()
+            legs, marks = set(), {}
             for row in wb[sheet].iter_rows(min_row=2, values_only=True):
                 if row and row[0] and len(row) > 1 and row[1] not in (None, ''):
                     leg_state = str(row[0])
                     legs.add(leg_state.split('_')[0])
+                    marks[leg_state] = sorted(x for x in (toFloat(v) for v in str(row[1]).split()) if np.isfinite(x))
                     if leg_state.endswith('_down') and leg_state[1:2] in ['1', '2', '3']:
-                        downs = sorted(toFloat(x) for x in str(row[1]).split())
-                        downs = [d for d in downs if np.isfinite(d)]
+                        downs = marks[leg_state]
                         # only strides inside a cruise bout
                         step_periods.extend(b - a for a, b in zip(downs, downs[1:])
                                             if any(s - 1e-3 <= a and b <= e + 1e-3 for s, e in bouts))
             sheets[sheet] = len(legs)
+            steps[sheet] = {leg: completedSteps(marks.get(leg + '_down', []), marks.get(leg + '_up', []), bouts)
+                            for leg in WAVE_LEGS}
     finally:
         wb.close()
     return {'clip': movie_file, 'individual': individualID(movie_file), 'bouts': bouts,
             'sheets': sheets, 'num_legs': num_legs, 'times': times, 'speeds': speeds, 'moving': moving,
-            'step_periods': np.array(step_periods, dtype=float)}
+            'step_periods': np.array(step_periods, dtype=float), 'steps': steps}
 
 def toFloat(value):
     try:
@@ -209,6 +224,27 @@ def boutSpeed(info, start, end):
 def cruisingSeconds(info, start, end):
     ''' how many seconds from start to end are inside the clip's cruise bouts '''
     return sum(max(0, min(e, end) - max(s, start)) for s, e in info['bouts'])
+
+def completedSteps(downs, ups, bouts, tolerance=0.05):
+    '''
+    completed cruising steps of one leg in one sheet: touch-down, lift-off and the next touch-down are all
+    marked, and the stance is inside one cruise bout (the rule of cruising_during_step in analyzeSteps;
+    tolerance = about a frame, for a lift-off marked on the frame after the bout)
+    '''
+    n = 0
+    for down, next_down in zip(downs, downs[1:]):
+        lifts = [u for u in ups if down < u < next_down]
+        if lifts and any(s - 1e-3 <= down and lifts[0] <= e + tolerance for s, e in bouts):
+            n += 1
+    return n
+
+def medianSteps(counts):
+    ''' [{leg: steps}] (one per sheet) -> steps added up for each leg, then the median of legs 1-3 '''
+    return float(np.median([sum(c.get(leg, 0) for c in counts) for leg in WAVE_LEGS])) if counts else 0.0
+
+def expectedSteps(seconds, period):
+    ''' about how many completed steps a tracked piece of this many seconds gives '''
+    return max(0.0, seconds / period - STEPS_LOST_PER_PIECE)
 
 def counted(bout):
     ''' the seconds of a planned or tracked bout that count (all of it in plans saved before Dec 21 2026) '''
@@ -310,15 +346,18 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
              strides=None):
     '''
     returns {individual: {'bouts': [entries], 'total': seconds planned or tracked,
+                          'steps': completed cruising steps so far, 'planned_steps': with the bouts to do
+                          (both None for a plan in seconds),
                           'available': seconds of cruising in all clips, 'period': stride period used,
                           'min_seconds', 'max_seconds': the animal's target}}
     entries are dicts (PLAN_COLUMNS); status is done, started, to do or skipped
     skipped: set of (clip, start) to leave out (default: from the saved plan)
     period: group stride period in seconds, for splitting long bouts into segments
             (default: stridePeriod; nan = no segments)
-    strides: (min strides, max strides) per animal. Each animal then gets its own stride period
-             (animalPeriods): its target in seconds, its segments and its shortest piece all use it,
-             so slow walkers get longer pieces (Dec 2026). min_seconds and max_seconds are then not used.
+    strides: (min, max) completed steps per animal. Progress is then counted in completed steps (animalSteps)
+             and bouts to do in expected steps (expectedSteps). Each animal gets its own stride period
+             (animalPeriods): its segments, its shortest piece and the cruising it needs in all its clips
+             use it, so slow walkers get longer pieces (Dec 2026). min_seconds and max_seconds are then not used.
     '''
     if movie_files is None:
         movie_files = findClips()
@@ -346,6 +385,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
             period = periods[animal][0]
             if np.isfinite(period):
                 min_seconds, max_seconds = round(strides[0] * period, 1), round(strides[1] * period, 1)
+        in_steps = bool(strides) and np.isfinite(period) and period > 0
         min_piece = minPiece(period)
         tracked, candidates, passed_over = [], [], []
         available = 0
@@ -373,7 +413,9 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                     passed_over.append(entry(info, start, end, bout, 'skipped', sheet))
                     continue
                 status = 'done' if legs_marked >= info['num_legs'] else 'started'
-                tracked.append(entry(info, start, end, bout, status, sheet))
+                b = entry(info, start, end, bout, status, sheet)
+                b[STEPS], b['leg_steps'] = medianSteps([info['steps'][sheet]]), info['steps'][sheet]
+                tracked.append(b)
             # skipped bouts without step marks: always kept as they are in the saved plan, also when the
             # stride period (and so where segments start and end) has changed (Dec 2026)
             for row in saved_plan:
@@ -417,10 +459,20 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
             key = c.get('segment_of') or id(c)
             c['round'] = seen.get(key, 0)
             seen[key] = c['round'] + 1
+        # what counts toward the target: completed steps, or cruising seconds for a plan in seconds
+        steps_now = medianSteps([b['leg_steps'] for b in tracked])
+        if in_steps:
+            low, high, least = strides[0], strides[1], expectedSteps(min_piece, period)
+            worth = lambda c: expectedSteps(c['duration'], period)
+            # bouts with only some legs marked: what they should give when they are finished
+            total = medianSteps([b['leg_steps'] for b in tracked if b['status'] == 'done']) + \
+                sum(max(b[STEPS], expectedSteps(counted(b), period)) for b in tracked if b['status'] == 'started')
+        else:
+            low, high, least = min_seconds, max_seconds, min_piece
+            worth = lambda c: c['duration']
+            total = sum(counted(b) for b in tracked)
         # gaps between segments only when the animal needs them: after every segment
-        enough_without_gaps = sum(counted(b) for b in tracked) + \
-            sum(c['duration'] for c in candidates if not c.get('gap')) >= min_seconds
-        if enough_without_gaps:
+        if total + sum(worth(c) for c in candidates if not c.get('gap')) >= low:
             candidates = [c for c in candidates if not c.get('gap')]
         candidates.sort(key=lambda c: (bool(c.get('gap')), c['round']))  # stable: speed order within a round
 
@@ -429,25 +481,33 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
         not_enough = available < min_seconds - 1e-6
         if not_enough:
             candidates = []
-        total = sum(counted(b) for b in tracked)
         chosen = []
         for c in candidates:
-            room = max_seconds - total
-            if room < min_piece:
+            room = high - total
+            # stop when no worthwhile piece fits any more (in steps: only once the minimum is reached)
+            if room < least - 1e-6 and not (in_steps and total < low - 1e-6):
                 break
-            if c['duration'] <= room:
+            if worth(c) <= room:
                 pick = c
             else:  # the middle part of the bout or segment (Dec 2026: not its start or end)
-                start, end = middlePart(c['start'], c['end'], room)
+                length = max(min_piece, (room + STEPS_LOST_PER_PIECE) * period) if in_steps else room
+                start, end = middlePart(c['start'], c['end'], length)
                 pick = entry(c['info'], start, end, c['cruise bout'], 'to do')
+            if in_steps:
+                pick[STEPS] = round(worth(pick), 1)
             chosen.append(pick)
-            total += pick['duration']
+            total += worth(pick)
 
         bouts = sorted(tracked + chosen + passed_over, key=lambda b: (b['clip'], b['start']))
         for b in bouts:
-            for key in ('info', 'segment_of', 'round', 'gap'):
+            for key in ('info', 'segment_of', 'round', 'gap', 'leg_steps'):
                 b.pop(key, None)
-        plan[animal] = {'bouts': bouts, 'total': round(total, 2), 'available': round(available, 2), 'speed': average,
+        seconds = sum(counted(b) for b in tracked) + sum(c['duration'] for c in chosen)
+        plan[animal] = {'bouts': bouts, 'total': round(seconds, 2),
+                        'steps': steps_now if in_steps else None,
+                        'planned_steps': round(total, 1) if in_steps else None,
+                        'min_steps': low if in_steps else None, 'max_steps': high if in_steps else None,
+                        'available': round(available, 2), 'speed': average,
                         'clips': len(clips_by_animal[animal]), 'period': period,
                         'period_how': periods[animal][1] if strides else 'group',
                         'min_seconds': min_seconds, 'max_seconds': max_seconds, 'not_enough': not_enough}
@@ -545,7 +605,7 @@ def strideSeconds(min_strides=MIN_STRIDES, max_strides=MAX_STRIDES, movie_files=
     return round(min_strides * period, 1), round(max_strides * period, 1), period, how
 
 def strideText(min_strides, max_strides, period, how):
-    return ('{}-{} strides per animal; stride period {:.2f} s ({})'.format(min_strides, max_strides, period, how)
+    return ('{}-{} completed steps per animal; stride period {:.2f} s ({})'.format(min_strides, max_strides, period, how)
             if np.isfinite(period) else 'stride period ' + how)
 
 #### the saved plan ############################################################
@@ -573,7 +633,7 @@ def loadPlan(file_name=PLAN_FILE, all_rows=False):
     if not all_rows:
         rows = [row for row in rows if row.get('status') != NO_PLAN]
     for row in rows:
-        for key in ['start', 'end', 'duration', SPEED]:
+        for key in ['start', 'end', 'duration', SPEED, STEPS]:
             row[key] = toFloat(row.get(key))
     return rows
 
@@ -604,7 +664,18 @@ def currentPlan(file_name=PLAN_FILE):
             row['status'] = 'to do'
         else:
             row['status'] = 'done' if legs_marked >= info['num_legs'] else 'started'
+            row[STEPS] = medianSteps([info['steps'][row['sheet']]])
     return rows
+
+def animalSteps(rows, animal):
+    ''' completed cruising steps of an animal so far, in the bouts of the saved plan that are not skipped '''
+    counts = []
+    for row in rows:
+        if row['individual'] == animal and row['status'] in ['done', 'started']:
+            info = readClip(row['clip'])
+            if info and row['sheet'] in info['steps']:
+                counts.append(info['steps'][row['sheet']])
+    return medianSteps(counts)
 
 def setStatus(clip, start, status, file_name=PLAN_FILE):
     ''' change the status of one bout in the saved plan (e.g. to skipped) '''
@@ -626,8 +697,10 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
         print('\nNo analyzed clips here: run autoTracker (and analyzeTrack) first')
         return
     per_animal = any(p.get('period_how', 'group') != 'group' for p in plan.values())
-    print('\nStep tracking plan: ' + ('each animal\'s own target (below)' if per_animal else
-          str(min_seconds) + '-' + str(max_seconds) + ' s') + ' of cruising for each animal,')
+    targets = [(p['min_steps'], p['max_steps']) for p in plan.values() if p.get('min_steps') is not None]
+    print('\nStep tracking plan: ' + ('{:g}-{:g} completed steps while cruising'.format(*targets[0]) if targets else
+          'each animal\'s own target (below)' if per_animal else
+          str(min_seconds) + '-' + str(max_seconds) + ' s of cruising') + ' for each animal,')
     print('choosing the bouts closest to each animal\'s average speed while moving (middle parts of long bouts)')
     print(cruiseDefinition())
     width = max(len(os.path.basename(b['clip'])) for b in planRows(plan)) if planRows(plan) else 20
@@ -636,12 +709,19 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
         tracked = sum(counted(b) for b in p['bouts'] if b['status'] in ['done', 'started'])
         todo = [b for b in p['bouts'] if b['status'] == 'to do']
         todo_bouts += len(todo)
-        print('\n  ' + animal + '   {:.1f} s planned ({:.1f} s of cruising tracked)   {:.1f} s of cruising in {} clip{},'
+        in_steps = p.get('steps') is not None
+        if in_steps:
+            reached = p['planned_steps'] >= p['min_steps'] - 1e-6
+        else:
+            reached = p['total'] >= p.get('min_seconds', min_seconds)
+        print('\n  ' + animal + ('   {:g} completed steps'.format(p['steps']) +
+              ('' if p['planned_steps'] <= p['steps'] + 0.05 else ', about {:.0f} with the bouts to do'.format(p['planned_steps']))
+              if in_steps else '') + '   {:.1f} s planned ({:.1f} s of cruising tracked)   {:.1f} s of cruising in {} clip{},'
               ' average while moving {} body lengths/s'.format(p['total'], tracked, p['available'], p['clips'],
                                                  '' if p['clips'] == 1 else 's', speedText(p['speed'])))
         if p.get('period_how', 'group') != 'group':
-            print('     stride period {:.2f} s ({}): target {}-{} s'.format(p['period'], p['period_how'],
-                                                                         p['min_seconds'], p['max_seconds']))
+            print('     stride period {:.2f} s ({}): needs at least {} s of cruising in its clips'.format(
+                p['period'], p['period_how'], p['min_seconds']))
         for b in p['bouts']:
             part = '' if b['cruise bout'] in ['not a cruise bout', boutText((b['start'], b['end']))] \
                 else '   (part of ' + b['cruise bout'] + ')'
@@ -652,13 +732,13 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
                     else '   (not cruising: does not count)'
             print('     ' + MARKS[b['status']].ljust(10) + '  ' + os.path.basename(b['clip']).ljust(width) + '  ' +
                   (str(b['start']) + '-' + str(b['end'])).ljust(15) + '{:5.1f} s'.format(b['duration']) +
-                  speedText(b[SPEED]).rjust(8) + ' BL/s' + part)
-        if p['total'] >= p.get('min_seconds', min_seconds) and len(todo) == 0:
+                  speedText(b[SPEED]).rjust(8) + ' BL/s' + (stepText(b) if in_steps else '') + part)
+        if reached and len(todo) == 0:
             enough += 1
         if p.get('not_enough'):
             print('     not enough cruising ({:.1f} s, needs {} s): no step tracking planned'.format(
                 p['available'], p.get('min_seconds', min_seconds)))
-        if p['total'] < p.get('min_seconds', min_seconds):
+        if not reached:
             short.append(animal)
             if len(p['bouts']) == 0:
                 print('     (no cruise bouts)')
@@ -666,6 +746,13 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
           ' with all planned bouts tracked, ' + str(todo_bouts) + ' bout' + ('' if todo_bouts == 1 else 's') + ' to do')
     if short:
         print('Not enough cruising for the target: ' + ', '.join(short))
+
+def stepText(bout):
+    ''' the steps in a bout of the plan: completed, or about how many to expect '''
+    value = toFloat(bout.get(STEPS))
+    if not np.isfinite(value) or bout['status'] == 'skipped':
+        return ''
+    return ('about {:.0f}'.format(value) if bout['status'] == 'to do' else '{:g}'.format(value)).rjust(9) + ' steps'
 
 def speedText(value):
     return '{:.2f}'.format(value) if np.isfinite(value) else '-'
@@ -684,7 +771,7 @@ def cruiseDefinition(folder='.'):
             'average speed of all the animals here: trackBatch step 5, then g')
 
 def main(low=MIN_STRIDES, high=MAX_STRIDES, unit='strides', save=True):
-    ''' plan for low-high strides (unit 'strides') or seconds (unit 's') per animal '''
+    ''' plan for low-high completed steps (unit 'strides') or seconds (unit 's') per animal '''
     if unit == 'strides':
         min_seconds, max_seconds, period, how = strideSeconds(low, high)
         print('\n' + strideText(low, high, period, how))
@@ -698,7 +785,7 @@ def main(low=MIN_STRIDES, high=MAX_STRIDES, unit='strides', save=True):
     print('Pieces shorter than {} strides left out; pieces of long bouts kept {} stride{} from the bout ends'.format(
         MIN_PIECE_STRIDES, EDGE_STRIDES, '' if EDGE_STRIDES == 1 else 's'))
     if unit == 'strides':
-        print('Each animal\'s target in seconds uses its own stride period (measured, or estimated from its speed)')
+        print('Each animal uses its own stride period (measured, or estimated from its speed)')
     printPlan(plan, min_seconds, max_seconds)
     if save and len(plan) > 0:
         savePlan(plan)
