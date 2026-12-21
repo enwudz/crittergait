@@ -537,7 +537,10 @@ def getSpeedForStep(step_data_df, pathtracking_df, pathstats_df):
     step_critterareas = np.zeros(len(downs))
     step_critterlengths = np.zeros(len(downs))
     
-    # make empty vector for cruising (i.e. not turning, not stopping)
+    # frames inside a cruise bout (None if the clip has no cruise bout timing: older analyzeTrack)
+    in_bout = gaitFunctions.cruiseFrames(frametimes, pathstats_df)
+
+    # make empty vector for cruising (i.e. not turning, not stopping, and inside a cruise bout)
     step_cruising = np.empty(len(downs), dtype=bool)
     
     # go through each step (down)
@@ -578,6 +581,10 @@ def getSpeedForStep(step_data_df, pathtracking_df, pathstats_df):
         stops_during_step = np.sum(stops[start_time_index:end_time_index])
         turns_during_step = np.sum(turns[start_time_index:end_time_index])
         if stops_during_step > 0 or turns_during_step > 0:
+            step_cruising[i] = False
+        elif in_bout is not None and not np.all(in_bout[start_time_index:end_time_index]):
+            # Dec 2026 (Ian): only steps in cruise bouts count, the same for every species. Before, a step
+            # slower than the group cruise speed still counted if it had no stop and no turn.
             step_cruising[i] = False
         else:
             step_cruising[i] = True

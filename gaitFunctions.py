@@ -128,6 +128,26 @@ def fileStem(file_name):
     ''' file name without its extension: 'folder/clip_1.5-3.mp4' -> 'folder/clip_1.5-3' '''
     return os.path.splitext(file_name)[0]
 
+def cruiseFrames(frametimes, pathstats_df):
+    '''
+    True for each frame inside a cruise bout ('cruise bout timing' in path_stats, from analyzeTrack:
+    fast enough, no stops, no turns, not at the edge, for at least 3 s).
+    None if path_stats has no 'cruise bout timing' row at all (all False if the row is empty: no bouts).
+    '''
+    row = pathstats_df[pathstats_df['path parameter'] == 'cruise bout timing']
+    if len(row) == 0:
+        return None
+    times = np.asarray(frametimes, dtype=float)
+    inside = np.zeros(len(times), dtype=bool)
+    timing = row['value'].values[0]
+    for bout in (timing.split(';') if isinstance(timing, str) else []):
+        try:
+            start, end = [float(x) for x in bout.strip().split('-')]
+        except ValueError:
+            continue
+        inside |= (times >= start - 1e-3) & (times <= end + 1e-3)
+    return inside
+
 def skippedStepBouts(movie_file):
     '''
     steptracking sheets of this clip that are marked 'skipped' in the step tracking plan
