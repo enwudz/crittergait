@@ -609,7 +609,7 @@ def runPlan(step):
                   row['clip'].ljust(width) + '  ' + (str(row['start']) + '-' + str(row['end'])).ljust(15) +
                   '{:5.1f} s'.format(row['duration']) +
                   cruiseSummaries.speedText(row.get(cruiseSummaries.SPEED, float('nan'))).rjust(8) + ' BL/s' +
-                  cruiseSummaries.stepText(row))
+                  cruiseSummaries.stepText(row) + cruiseSummaries.cruisingText(row))
         todo = [i for i, row in enumerate(plan) if row['status'] == 'started'] + \
                [i for i, row in enumerate(plan) if row['status'] == 'to do']
         if todo:

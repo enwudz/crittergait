@@ -19,7 +19,8 @@ Strides are counted as in cruiseSummaries (trackBatch step 8), so the numbers ag
                cruise bout), added up over the animal's clips for each leg; then the median of legs 1-3, both sides
     left       about how many more the parts of its cruise bouts without step tracking would give: seconds /
                the animal's stride period, minus the stride lost at the ends of each piece. Pieces shorter than
-               3 strides (or 3 s) are left out. If only some legs of a bout are marked, the
+               3 strides (or 3 s) are left out, and so is the stride at each end of a partly
+               tracked bout, because the plan does not offer them. If only some legs of a bout are marked, the
                strides expected from finishing it are here too
     potential  tracked + left
 The table also shows each animal's cruise bouts, seconds of cruising, stride period and frame rate (fps).
@@ -60,7 +61,9 @@ def stridesLeft(info, parts, period):
         here = [p for p in parts if s < p[1] and e > p[0]]
         if here and all(p[3] for p in here):
             continue  # skipped: nothing else is planned from this bout either
-        for start, end in cs.gaps(s, e, sorted((p[0], p[1]) for p in here), cs.minPiece(period)):
+        # the rest of a partly tracked bout: not the stride at each end of the bout, as in the plan (restOfBout)
+        edge = cs.EDGE_STRIDES * period if here else 0
+        for start, end in cs.gaps(s + edge, e - edge, sorted((p[0], p[1]) for p in here), cs.minPiece(period)):
             left += cs.expectedSteps(end - start, period)
     return left
 
