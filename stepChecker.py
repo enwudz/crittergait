@@ -6,6 +6,8 @@ Quick check of steps that were tracked automatically (autoStepper), then approve
 usage:
     python stepChecker.py clip.mp4      the automatically tracked bouts of a clip
 or step k in trackBatch, which does all bouts of an animal, one after the other.
+    python stepChecker.py tally         how the marks picked at random did so far, for each taxon in this folder
+                                        (trackBatch shows it in step k)
 
 Each bout opens in the frameStepper window at the first thing to check, with the right leg selected. The
 question is at the top, e.g. "foot up at 21.863 s: right frame?". The checks are the marks autoStepper was
@@ -30,6 +32,10 @@ When every check of the animal (or clip) is done, you see what changed and are a
     h       track these bouts by hand instead: the automatic marks are thrown away
 A bout that has marks made by hand is never replaced.
 The tracker's own marks stay in the sheet autosteps_<start>-<end>, to compare with later.
+
+The tally: the marks picked at random stand for all the marks that were not checked, so together, over many
+animals, they show how good those are. What happened to each one is saved in the sheet random_marks, also when
+the bouts are tracked by hand instead (otherwise the worst bouts would be missing from the tally).
 """
 
 import datetime
@@ -37,6 +43,7 @@ import os
 import sys
 import time
 
+import numpy as np
 import pandas as pd
 
 import autoStepper
@@ -47,6 +54,7 @@ from autoStepper import autoSheet, checkedSheet
 
 SOURCE_SHEET = 'step_source'
 SOURCE_COLUMNS = ['bout', 'tracked by', 'marks', 'checks', 'moved', 'added', 'deleted', 'minutes checking', 'approved']
+RANDOM_COLUMNS = ['bout', 'leg', 'mark', 'time', 'frames moved', 'result', 'date']  # sheet cruiseSummaries.RANDOM_SHEET
 SAME_MARK = 6        # a mark moved by up to this many frames counts as moved; further = one deleted and one added
 MANY_STEPS = 3       # this many marks added or deleted, or ...
 BIG_MOVE = 2         # ... a mark picked at random that was more than this many frames off: maybe track by hand
@@ -230,20 +238,22 @@ def checkBout(bout):
 
 #### what the check changed, and approving ###################################
 
-def corrections(excel_file, sheet):
+def corrections(excel_file, sheet, checked=None):
     '''
     compare the tracker's marks with the checked ones: {'marks', 'checks', 'minutes', 'moved', 'added',
-    'deleted', 'random_off': largest move of a mark that was picked at random, in frames}
+    'deleted', 'random_off': largest move of a mark that was picked at random, in frames,
+    'random': [{'leg', 'mark', 'time', 'frames moved'}] for each of those: + = moved later, blank = deleted}
+    checked: the sheet with the checked marks (default: the one waiting for approval)
     '''
     before = frameStepper.loadFootData(excel_file, autoSheet(sheet))
-    after = frameStepper.loadFootData(excel_file, checkedSheet(sheet))
+    after = frameStepper.loadFootData(excel_file, checked or checkedSheet(sheet))
     times = pd.read_excel(excel_file, sheet_name='pathtracking')['times'].values.astype(float)
     frame_time = pd.Series(times).diff().median()
     checks = autoStepper.loadChecks(excel_file)
     checks = checks[checks['bout'] == sheet]
     random = [(c['leg'], c['time']) for _, c in checks.iterrows() if c['why'] == 'random']
     out = dict(marks=sum(len(m) for m in after.values()), checks=len(checks), minutes=checks['seconds'].fillna(0).sum() / 60,
-               moved=0, added=0, deleted=0, random_off=0)
+               moved=0, added=0, deleted=0, random_off=0, random=[])
     for leg in sorted(set(before) | set(after)):
         old, new = before.get(leg, []), after.get(leg, [])
         pairs = sorted((abs(a[0] - b[0]), i, j) for i, a in enumerate(old) for j, b in enumerate(new)
@@ -258,9 +268,22 @@ def corrections(excel_file, sheet):
             out['moved'] += i in partner and shift > 0.5
             if any(leg == r_leg and abs(t - r_t) < 0.5 * frame_time for r_leg, r_t in random):
                 out['random_off'] = max(out['random_off'], int(round(shift)))
+                out['random'].append({'leg': leg, 'mark': 'down' if kind == 'd' else 'up', 'time': t, 'frames moved':
+                                      int(round((new[partner[i]][0] - t) / frame_time)) if i in partner else None})
         out['deleted'] += len(old) - len(partner)
         out['added'] += len(new) - len(taken)
     return out
+
+def randomRows(excel_file, sheet, result, checked=None, date=None):
+    ''' rows for the sheet random_marks: what happened to the marks of this bout that were picked at random '''
+    date = date or datetime.date.today().isoformat()
+    return [dict(r, bout=sheet, result=result, date=date) for r in corrections(excel_file, sheet, checked)['random']]
+
+def withRandomRows(excel_file, sheets, rows):
+    ''' the sheet random_marks with these rows, instead of earlier ones of the same bouts (sheets) '''
+    saved = frameStepper.loadSheet(excel_file, cruiseSummaries.RANDOM_SHEET)
+    kept = saved[~saved['bout'].isin(sheets)].to_dict('records') if saved is not None else []
+    return pd.DataFrame(kept + rows, columns=RANDOM_COLUMNS)
 
 def approve(bouts):
     ''' the checked marks become normal steptracking sheets, except where there are marks made by hand '''
@@ -268,7 +291,7 @@ def approve(bouts):
     approved = 0
     for clip in sorted(set(b['clip'] for b in bouts)):
         excel_file = gaitFunctions.checkForExcel(clip)[1]
-        tables, remove, rows = {}, [], []
+        tables, remove, rows, random = {}, [], [], []
         for bout in [b for b in bouts if b['clip'] == clip]:
             sheet = bout['sheet']
             by_hand = autoStepper.handMarks(excel_file, bout['start'], bout['end'], sheet)
@@ -278,6 +301,7 @@ def approve(bouts):
             changed = corrections(excel_file, sheet)
             tables[sheet] = pd.read_excel(excel_file, sheet_name=checkedSheet(sheet))
             remove.append(checkedSheet(sheet))
+            random += randomRows(excel_file, sheet, 'approved')
             rows.append(dict(zip(SOURCE_COLUMNS, [sheet, autoStepper.VERSION + ', checked', changed['marks'], changed['checks'], changed['moved'],
                                                   changed['added'], changed['deleted'], round(changed['minutes'], 1), today])))
         if not tables:
@@ -287,6 +311,7 @@ def approve(bouts):
         if source is not None:
             source = source[~source['bout'].isin(new['bout'])]
             new = pd.concat([source, new], ignore_index=True) if len(source) else new
+        tables[cruiseSummaries.RANDOM_SHEET] = withRandomRows(excel_file, new['bout'][-len(rows):], random)
         autoStepper.writeSheets(excel_file, dict(tables, **{SOURCE_SHEET: new}), remove)
         approved += len(rows)
     return approved
@@ -298,9 +323,76 @@ def discard(bouts):
         sheets = [b['sheet'] for b in bouts if b['clip'] == clip]
         checks = autoStepper.loadChecks(excel_file)
         tracked = pd.read_excel(excel_file, sheet_name=autoStepper.BOUTS_SHEET)
-        autoStepper.writeSheets(excel_file, {autoStepper.CHECKS_SHEET: checks[~checks['bout'].isin(sheets)],
+        random = withRandomRows(excel_file, sheets, [r for s in sheets for r in randomRows(excel_file, s, 'tracked by hand instead')])
+        autoStepper.writeSheets(excel_file, {cruiseSummaries.RANDOM_SHEET: random,
+                                             autoStepper.CHECKS_SHEET: checks[~checks['bout'].isin(sheets)],
                                              autoStepper.BOUTS_SHEET: tracked[~tracked['bout'].isin(sheets)]},
                                 [name(s) for s in sheets for name in [autoSheet, checkedSheet]])
+
+#### the tally of the marks picked at random #################################
+
+_random_cache = {}
+
+def clipRandomMarks(movie_file):
+    ''' (species, rows of random_marks) of the checked bouts in this clip; read again only if its excel file changed '''
+    excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
+    mtime = os.path.getmtime(excel_file)
+    if _random_cache.get(movie_file, (None,))[0] != mtime:
+        saved = frameStepper.loadSheet(excel_file, cruiseSummaries.RANDOM_SHEET)
+        rows = saved.to_dict('records') if saved is not None else []
+        source = frameStepper.loadSheet(excel_file, SOURCE_SHEET)
+        if source is not None:   # bouts approved before random_marks was saved (Dec 22 2026): from the marks themselves
+            sheets = pd.ExcelFile(excel_file).sheet_names
+            for bout, date in zip(source['bout'], source['approved']):
+                if bout not in [r['bout'] for r in rows] and bout in sheets and autoSheet(bout) in sheets:
+                    rows += randomRows(excel_file, bout, 'approved', bout, date)
+        _random_cache[movie_file] = (mtime, (str(gaitFunctions.getSpecies(excel_file)), rows))
+    return _random_cache[movie_file][1]
+
+def randomTally(movie_files):
+    ''' {species: table of the marks picked at random in these clips, with a column 'individual'} '''
+    tally = {}
+    for f in movie_files:
+        info = cruiseSummaries.readClip(f)
+        if info and info['checked']:
+            species, rows = clipRandomMarks(f)
+            tally.setdefault(species, []).extend(dict(r, individual=info['individual']) for r in rows)
+    return {species: pd.DataFrame(rows) for species, rows in sorted(tally.items()) if rows}
+
+def shiftText(shifts):
+    ''' average shift in words: + = the marks were moved later '''
+    average = np.mean(shifts)
+    return '{:.1f} frames {}'.format(abs(average), 'later' if average > 0 else 'earlier') if abs(average) >= 0.05 else 'no shift'
+
+def steadyShift(shifts, individuals):
+    ''' 'earlier' or 'later' if the moves go mostly one way (sign test, p < 0.05, in 3 or more animals), or None '''
+    from scipy.stats import binomtest
+    earlier, later = int(np.sum(shifts < 0)), int(np.sum(shifts > 0))
+    if len(set(individuals[shifts != 0])) < 3 or binomtest(later, earlier + later).pvalue >= 0.05:
+        return None
+    return 'later' if later > earlier else 'earlier'
+
+def printTally(movie_files):
+    ''' how the marks picked at random did, for each taxon: they stand for all the marks that were not checked '''
+    for species, marks in randomTally(movie_files).items():
+        n = len(marks)
+        kept = marks[marks['frames moved'].notna()]
+        shifts = kept['frames moved'].values.astype(float)
+        size = np.abs(shifts)
+        part = lambda k: '{} ({:.0f}%)'.format(k, 100 * k / n)
+        print('\nMarks picked at random so far, ' + species + ': {} mark{} in {} animal{}'.format(
+            n, '' if n == 1 else 's', marks['individual'].nunique(), '' if marks['individual'].nunique() == 1 else 's'))
+        print('  right frame ' + part(int((size == 0).sum())) + ',  within 1 frame ' + part(int((size <= 1).sum())) +
+              ',  within 2 ' + part(int((size <= 2).sum())))
+        print('  moved {}: {} earlier, {} later{}'.format(int((size > 0).sum()), int((shifts < 0).sum()), int((shifts > 0).sum()),
+              ';  deleted {}'.format(n - len(kept)) if n > len(kept) else ''))
+        averages = [(word, shifts[kept['mark'].values == word]) for word in ['down', 'up']]
+        print('  average move: ' + ',  '.join('foot {} {} ({} mark{})'.format(word, shiftText(s), len(s), '' if len(s) == 1 else 's')
+                                             for word, s in averages if len(s)))
+        for word, s in averages:
+            way = steadyShift(s, kept['individual'].values[kept['mark'].values == word])
+            if way:
+                print('  !!! foot {} marks are mostly moved {}: the tracker may need correcting'.format(word, way))
 
 def main(bouts):
     ''' check these bouts (from waitingBouts) one after the other, then ask whether to use the marks '''
@@ -325,7 +417,7 @@ def main(bouts):
         c = corrections(gaitFunctions.checkForExcel(bout['clip'])[1], bout['sheet'])
         print('  {}  {:>13}   {:3d} marks, {:2d} checks: {} moved, {} added, {} deleted'.format(
             bout['clip'].ljust(width), '{:.1f}-{:.1f} s'.format(bout['start'], bout['end']), c['marks'], c['checks'], c['moved'], c['added'], c['deleted']))
-        for key in total:
+        for key in total:   # (not 'random')
             total[key] = max(total[key], c[key]) if key == 'random_off' else total[key] + c[key]
     print('\n  in all: {marks} marks, {checks} checks in {minutes:.1f} min: {moved} moved, {added} added, {deleted} deleted'.format(**total))
     if total['added'] + total['deleted'] >= MANY_STEPS:
@@ -345,4 +437,7 @@ def main(bouts):
         print('... they keep waiting')
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['tally']:
+        printTally(cruiseSummaries.findClips())
+        sys.exit()
     main(waitingBouts(sys.argv[1] if len(sys.argv) > 1 else gaitFunctions.selectFile(['mp4', 'mov'])))
