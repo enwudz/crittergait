@@ -106,6 +106,7 @@ EDGE_STRIDES = 1     # segments stay at least this many strides away from the st
 PLAN_FILE = 'step_tracking_plan.csv'
 NO_PLAN = 'not enough cruising'  # plan status of an animal left out on purpose (one row, no bout)
 AUTO_PREFIX = 'autosteps_'     # sheets with steps tracked automatically (autoStepper), not used before they are approved
+RANDOM_SHEET = 'random_marks'    # how the automatic marks picked at random did in the check (stepChecker)
 COUNTED = 'cruising (sec)'  # the seconds of the bout that are cruising (what counts when a plan is made in seconds)
 STEPS = 'steps'  # completed cruising steps in the bout (median of legs 1-3), or, for a bout to do, about how many to expect
 WAVE_LEGS = ['L1', 'L2', 'L3', 'R1', 'R2', 'R3']  # the legs whose steps are counted
@@ -141,6 +142,7 @@ def readExcel(movie_file):
     what we need from a clip's excel file:
     {'clip', 'individual', 'bouts': [(start, end)], 'sheets': {sheet: legs marked}, 'num_legs',
      'auto': [steptracking sheet names of the bouts tracked by autoStepper],
+     'checked': does it have automatic marks that were checked (stepChecker),
      'steps': {sheet: {leg: completed cruising steps}} for legs 1-3, 'times', 'speeds' (body lengths / sec in each frame, from the pathtracking sheet)}
     or None if the clip has no path_stats sheet (not analyzed yet)
     '''
@@ -189,6 +191,7 @@ def readExcel(movie_file):
                     moving[-1] = False
         sheets, step_periods, steps = {}, [], {}
         auto = [s.replace(AUTO_PREFIX, 'steptracking_') for s in wb.sheetnames if s.startswith(AUTO_PREFIX)]
+        checked = any(s in wb.sheetnames for s in ['step_source', RANDOM_SHEET])
         for sheet in wb.sheetnames:
             if sheetRange(sheet) is None:
                 continue
@@ -211,7 +214,7 @@ def readExcel(movie_file):
     return {'clip': movie_file, 'individual': individualID(movie_file), 'bouts': bouts,
             'sheets': sheets, 'num_legs': num_legs, 'times': times, 'speeds': speeds, 'moving': moving,
             'step_periods': np.array(step_periods, dtype=float), 'steps': steps,
-            'auto': auto}
+            'auto': auto, 'checked': checked}
 
 def autoWaiting(info):
     '''

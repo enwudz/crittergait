@@ -691,6 +691,7 @@ def runStepChecks():
     ''' stepChecker on the automatically tracked bouts, one animal at a time '''
     import stepChecker
     while True:
+        stepChecker.printTally(clips())
         animals = boutsToCheck(clips())
         if not animals:
             print('\n==> No automatically tracked bouts waiting for a check (a = track some)')
