@@ -963,19 +963,18 @@ def existingSheet(excel_file, start, end, sheet):
 
 #### main ####################################################################
 
-def main(movie_file, resize=100, bout=None):
+def openBout(movie_file, bout=None, sheet=None, stepperClass=FrameStepper):
     '''
-    Track the steps of the legs in a clip. (resize is no longer used: it is kept so
-    scripts that call main(movie_file, resize) still work.)
-    bout : (start, end) in seconds, e.g. from the step tracking plan (cruiseSummaries);
-           None = choose a cruise bout here
+    Read a bout of a clip and make its stepping window: a stepperClass, ready to run; None if the clip has no path yet.
+    bout : (start, end) in seconds;  None = choose a cruise bout here
+    sheet : the sheet with the marks;  None = the bout's steptracking sheet
     '''
     excel_exists, excel_file = gaitFunctions.checkForExcel(movie_file)
     path_stats = gaitFunctions.loadPathStats(movie_file) if excel_exists else {}
     pathtracking = loadSheet(excel_file, 'pathtracking') if excel_exists else None
     if pathtracking is None or len(path_stats) == 0:
         print('No path data for ' + movie_file + ': run autoTracker.py (and analyzeTrack.py) first')
-        return
+        return None
 
     all_times = pathtracking['times'].values.astype(float)
     if bout is None:
@@ -983,8 +982,9 @@ def main(movie_file, resize=100, bout=None):
     else:
         start, end = float(bout[0]), float(bout[1])
         print('Tracking ' + str(start) + '-' + str(end) + ' s')
-    sheet = 'steptracking_' + str(int(start)) + '-' + str(int(end))
-    start, end, sheet = existingSheet(excel_file, start, end, sheet)
+    if sheet is None:
+        sheet = 'steptracking_' + str(int(start)) + '-' + str(int(end))
+        start, end, sheet = existingSheet(excel_file, start, end, sheet)
     in_bout = np.where((all_times >= start - 1e-6) & (all_times <= end + 1e-6))[0]
     first, last = int(in_bout[0]), int(in_bout[-1])
     times = all_times[first:last + 1]
@@ -1001,8 +1001,20 @@ def main(movie_file, resize=100, bout=None):
     species = (gaitFunctions.loadIdentityInfo(movie_file, excel_file) or {}).get('species', 'tardigrade')
     coordinated_legs, _ = gaitFunctions.getLegLists(species)
     coordinated_legs = [leg for leg in coordinated_legs if leg in legs] or legs
-    stepper = FrameStepper(movie_file, excel_file, sheet, legs, times, frames, centers, angles, body_length,
-                           coordinated_legs)
+    return stepperClass(movie_file, excel_file, sheet, legs, times, frames, centers, angles, body_length,
+                        coordinated_legs)
+
+def main(movie_file, resize=100, bout=None):
+    '''
+    Track the steps of the legs in a clip. (resize is no longer used: it is kept so
+    scripts that call main(movie_file, resize) still work.)
+    bout : (start, end) in seconds, e.g. from the step tracking plan (cruiseSummaries);
+           None = choose a cruise bout here
+    '''
+    stepper = openBout(movie_file, bout)
+    if stepper is None:
+        return
+    excel_file, sheet = stepper.excel_file, stepper.sheet
     feet = stepper.run()
 
     done = [leg for leg in stepper.order if feet.get(leg)]

@@ -22,6 +22,7 @@ crittergait is the continuation of [enwudz/gait](https://github.com/enwudz/gait)
 - **Measuring by hand on a chosen frame:** one frame per clip is chosen automatically (the animal stretched out, straight and centred) and shown zoomed in for measuring.
 - **Faster leg tracking (frameStepper):** frames are read straight from the movie (no folder of saved frames), shown rotated head-up and zoomed in from the tracking data, in one window where holding a key scrolls. A step diagram shows every leg, and **j** jumps to just before the next expected foot-down or foot-up.
 - **Choosing bouts for step tracking:** `cruiseSummaries.py` picks cruise bouts so each animal gets up to 20 completed steps while cruising (at least 18), pooled across its clips, choosing the bouts closest to the animal's average speed while moving. trackBatch works through them with frameStepper.
+- **Automatic step tracking (autoStepper, stepChecker):** the planned bouts can be tracked automatically. You then check only the marks it was unsure about, plus a few random ones, and approve them before they are used.
 - **Tracking by clicking:** `clickerTracker.py` clicks head and tail (or center) every 0.5 s in one zoomable window, saves as you go so you can carry on later, and gives the same columns as autoTracker, including head direction.
 - **Coordination analysis and step simulation:** `coordination.py`, `stepSimulator.py`.
 - **A test for the tracker:** `testAutoTracker.py`.
@@ -70,6 +71,8 @@ The menu is in three sections. For each step it shows how many clips (or bouts) 
   2b  TRACK STEPS IN CRUISE BOUTS (10-15 s per animal)
   ────────────────────────────────────────────────────────────────────
      8  choose bouts   choose the cruise bouts to track steps in
+     a  autoStepper    track the chosen bouts automatically, then k
+     k  stepChecker    quick check of automatic steps, then approve
      9  frameStepper   record leg up/down times in the chosen bouts
     10  analyzeSteps   step timing and gait styles
 
@@ -104,6 +107,8 @@ Every clip (`clip.mp4` or `clip.mov`) gets an Excel workbook with the same name 
 | `pathtracking` | autoTracker or clickerTracker, then analyzeTrack | position, size, heading and tracking status in each frame; speed, stops, turns |
 | `path_stats` | analyzeTrack | clip summary: distance, speed, stops, turns, cruise bouts, tracking confidence |
 | `steptracking_<start>-<end>` | frameStepper | leg down and up times for one cruise bout |
+| `autosteps_<start>-<end>`, `auto_checks`, `auto_bouts` | autoStepper | automatic leg times waiting for a check (not used in analyses), and what to check |
+| `step_source` | stepChecker | which steptracking sheets were tracked automatically, and how much was corrected |
 | `step_timing`, `step_stats`, `gait_styles` | analyzeSteps | every step's kinematics, per-leg averages, gait style in each frame |
 
 File names like `20260607-s08-t09_036-060.mp4` (date, sample, individual, clip start-end in seconds) are read automatically. Clips of the same individual are grouped by the part before the underscore.
@@ -118,7 +123,7 @@ The full pipeline, every setting, the tracking statuses and the known limits are
 | Prepare videos | `clipMarker.py` (mark clips in the video, with suggestions), `splitMovie.py`, `timeStamper.py`, `initializeClip.py` |
 | Track the path | `autoTracker.py`, `clickerTracker.py`, `analyzeTrack.py` |
 | Measure the animal | `batchclipManualMeasurements.py` (frame chosen automatically), `manualCritterMeasurement.py`, `measureImage.py`, `grabCritter.py` |
-| Steps and coordination | `cruiseSummaries.py` (choose bouts), `stepProgress.py` (strides tracked and possible per animal), `frameStepper.py`, `analyzeSteps.py`, `coordination.py`, `combineCoordination.py` |
+| Steps and coordination | `cruiseSummaries.py` (choose bouts), `stepProgress.py` (strides tracked and possible per animal), `autoStepper.py` and `stepChecker.py` (automatic, then a quick check), `frameStepper.py`, `analyzeSteps.py`, `coordination.py`, `combineCoordination.py` |
 | Combine and compare | `combineClips.py`, `critterPortraits.py` (one picture per animal), `compareGroups.py` |
 | Plots and movies | `plotClip.py`, `demoTracking.py`, `rotaZoomer.py`, `boxWalker.py`, `walkaPalooza.py`, `legAnimator.py`, `makeMovieFromImages.py` |
 | Simulation | `stepSimulator.py`, `griddedICPs.py` |

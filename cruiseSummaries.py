@@ -104,6 +104,7 @@ EDGE_STRIDES = 1     # segments stay at least this many strides away from the st
                      # and are centred in it (Dec 2026: animals are just starting, stopping or turning there)
 PLAN_FILE = 'step_tracking_plan.csv'
 NO_PLAN = 'not enough cruising'  # plan status of an animal left out on purpose (one row, no bout)
+AUTO_PREFIX = 'autosteps_'     # sheets with steps tracked automatically (autoStepper), not used before they are approved
 COUNTED = 'cruising (sec)'  # the seconds of the bout that are cruising (what counts when a plan is made in seconds)
 STEPS = 'steps'  # completed cruising steps in the bout (median of legs 1-3), or, for a bout to do, about how many to expect
 WAVE_LEGS = ['L1', 'L2', 'L3', 'R1', 'R2', 'R3']  # the legs whose steps are counted
@@ -138,6 +139,7 @@ def readExcel(movie_file):
     '''
     what we need from a clip's excel file:
     {'clip', 'individual', 'bouts': [(start, end)], 'sheets': {sheet: legs marked}, 'num_legs',
+     'auto': [steptracking sheet names of the bouts tracked by autoStepper],
      'steps': {sheet: {leg: completed cruising steps}} for legs 1-3, 'times', 'speeds' (body lengths / sec in each frame, from the pathtracking sheet)}
     or None if the clip has no path_stats sheet (not analyzed yet)
     '''
@@ -185,6 +187,7 @@ def readExcel(movie_file):
                     moving = data[:, 3] == 0
                     moving[-1] = False
         sheets, step_periods, steps = {}, [], {}
+        auto = [s.replace(AUTO_PREFIX, 'steptracking_') for s in wb.sheetnames if s.startswith(AUTO_PREFIX)]
         for sheet in wb.sheetnames:
             if sheetRange(sheet) is None:
                 continue
@@ -206,7 +209,22 @@ def readExcel(movie_file):
         wb.close()
     return {'clip': movie_file, 'individual': individualID(movie_file), 'bouts': bouts,
             'sheets': sheets, 'num_legs': num_legs, 'times': times, 'speeds': speeds, 'moving': moving,
-            'step_periods': np.array(step_periods, dtype=float), 'steps': steps}
+            'step_periods': np.array(step_periods, dtype=float), 'steps': steps,
+            'auto': auto}
+
+def autoWaiting(info):
+    '''
+    the bouts of a clip (readClip) that autoStepper tracked and that wait for a check (stepChecker), as
+    steptracking sheet names: those with no marks in use yet, in that sheet or in one that covers at least half of it
+    '''
+    waiting = []
+    for sheet in info['auto']:
+        low, high = sheetRange(sheet)
+        ranges = [sheetRange(s) for s, legs_marked in info['sheets'].items() if legs_marked]
+        if sheet not in [s for s, legs_marked in info['sheets'].items() if legs_marked] and not any(
+                min(b, high) - max(a, low) >= 0.5 * (high - low) for a, b in ranges):
+            waiting.append(sheet)
+    return waiting
 
 def toFloat(value):
     try:
@@ -654,16 +672,19 @@ def currentPlan(file_name=PLAN_FILE):
     '''
     the saved plan, with the status of each bout brought up to date from the
     steptracking sheets (done = every leg marked, started = some legs marked), and with the
-    bouts that were tracked without being in the plan (addTrackedBouts)
+    bouts that were tracked without being in the plan (addTrackedBouts).
+    row['auto']: tracked automatically (autoStepper), waiting for a check; it stays 'to do' until approved
     '''
     rows = loadPlan(file_name)
     for row in rows:
+        row['auto'] = False
         if row['status'] == 'skipped':
             continue
         info = readClip(row['clip'])
         legs_marked = info['sheets'].get(row['sheet'], 0) if info else 0
         if legs_marked == 0:
             row['status'] = 'to do'
+            row['auto'] = bool(info) and row['sheet'] in autoWaiting(info)
         else:
             row['status'] = 'done' if legs_marked >= info['num_legs'] else 'started'
             row[STEPS] = medianSteps([info['steps'][row['sheet']]])
