@@ -653,7 +653,8 @@ def skippedSheets(file_name=PLAN_FILE):
 def currentPlan(file_name=PLAN_FILE):
     '''
     the saved plan, with the status of each bout brought up to date from the
-    steptracking sheets (done = every leg marked, started = some legs marked)
+    steptracking sheets (done = every leg marked, started = some legs marked), and with the
+    bouts that were tracked without being in the plan (addTrackedBouts)
     '''
     rows = loadPlan(file_name)
     for row in rows:
@@ -667,7 +668,37 @@ def currentPlan(file_name=PLAN_FILE):
             row['status'] = 'done' if legs_marked >= info['num_legs'] else 'started'
             row[STEPS] = medianSteps([info['steps'][row['sheet']]])
             row[COUNTED] = round(cruisingSeconds(info, row['start'], row['end']), 3)
-    return rows
+    return addTrackedBouts(rows)
+
+def addTrackedBouts(rows):
+    '''
+    add the bouts of the clips in this folder that have step marks but are not in the plan (e.g. a whole
+    bout tracked instead of the piece in the plan, or a clip chosen with 'o'), so they count without making
+    the plan again. A bout to do is replaced by such a bout if at least half of it is inside: the rule
+    frameStepper uses to open an existing sheet (existingSheet). Dec 22 2026
+    '''
+    in_plan = {(row['clip'], row['sheet']) for row in rows}
+    extra = []
+    for f in findClips():
+        info = readClip(f)
+        for sheet, legs_marked in (info['sheets'] if info else {}).items():
+            if legs_marked == 0 or (f, sheet) in in_plan:
+                continue
+            low, high = sheetRange(sheet)
+            whole = [b for b in info['bouts'] if sheetName(*b) == sheet]
+            start, end = whole[0] if whole else (low, high + 0.99)  # the sheet name only has whole seconds
+            around = [b for b in info['bouts'] if min(b[1], end) - max(b[0], start) >= 0.5 * (end - start)]
+            row = entry(info, start, end, boutText(around[0]) if around else 'not a cruise bout',
+                        'done' if legs_marked >= info['num_legs'] else 'started', sheet)
+            row.pop('info')
+            row[STEPS] = medianSteps([info['steps'][sheet]])
+            extra.append(row)
+    def replaced(row):
+        return row['status'] == 'to do' and any(
+            x['clip'] == row['clip'] and min(x['end'], row['end']) - max(x['start'], row['start']) >=
+            0.5 * (row['end'] - row['start']) for x in extra)
+    rows = [row for row in rows if not replaced(row)] + extra
+    return sorted(rows, key=lambda row: (row['individual'], row['clip'], row['start'])) if extra else rows
 
 def animalSteps(rows, animal):
     ''' completed cruising steps of an animal so far, in the bouts of the saved plan that are not skipped '''
@@ -679,11 +710,18 @@ def animalSteps(rows, animal):
                 counts.append(info['steps'][row['sheet']])
     return medianSteps(counts)
 
-def setStatus(clip, start, status, file_name=PLAN_FILE):
-    ''' change the status of one bout in the saved plan (e.g. to skipped) '''
+def setStatus(clip, start, status, file_name=PLAN_FILE, sheet=None):
+    '''
+    change the status of one bout in the saved plan (e.g. to skipped)
+    sheet: also match the sheet name (a planned piece and the whole bout can start at the same time)
+    '''
     rows = loadPlan(file_name, all_rows=True)
+    same = lambda row: (row['clip'] == os.path.basename(clip) and abs(row['start'] - start) < 1e-3 and
+                        (sheet is None or row['sheet'] == sheet))
+    if not any(same(row) for row in rows):  # tracked without being in the plan: add it
+        rows.extend(row for row in currentPlan(file_name) if same(row))
     for row in rows:
-        if row['clip'] == os.path.basename(clip) and abs(row['start'] - start) < 1e-3:
+        if same(row):
             row['status'] = status
     with open(file_name, 'w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=PLAN_COLUMNS, extrasaction='ignore')

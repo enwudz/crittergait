@@ -630,7 +630,7 @@ def runPlan(step):
             continue
         if entry.startswith('x') and entry[1:].isdigit() and 1 <= int(entry[1:]) <= len(plan):
             row = plan[int(entry[1:]) - 1]
-            cruiseSummaries.setStatus(row['clip'], row['start'], 'skipped')
+            cruiseSummaries.setStatus(row['clip'], row['start'], 'skipped', sheet=row['sheet'])
             print('... skipped ' + row['clip'] + ' ' + str(row['start']) + '-' + str(row['end']) +
                   '. Run 8 (choose bouts) again to choose another bout for ' + row['individual'])
             continue
