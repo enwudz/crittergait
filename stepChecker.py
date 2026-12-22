@@ -20,8 +20,9 @@ keys (all the other frameStepper keys work too):
                          no need to go back to the triangle
     a                    go back to the previous check
     c                    skip to the next check, without marking this one as done
-    i, then u and d      add a step that was missed (in either order)
+    i, then u and d      add a step that was missed (in either order); at the start or end of a bout one mark can be enough
     x                    delete the mark on this frame
+                         (adding or deleting marks also clears the check, once downs and ups alternate)
     q                    save and close this bout; if its checks are done, the next one opens
 You can stop at any point: the next run carries on where you left off.
 
@@ -145,6 +146,21 @@ class StepChecker(frameStepper.FrameStepper):
         self.updateFlags()
         self.nextFlag()
 
+    def clearIfFixed(self):
+        ''' after a mark of the current check's leg was moved, added or deleted: clear its triangle '''
+        if self.current is not None and self.leg == self.current['leg'] and not self.inserting and self.alternates():
+            self.current['done'] = 'yes'
+            self.updateFlags()
+
+    def mark(self, kind):
+        ''' d, u: add a mark (also for a missed step, after i) '''
+        before = len(self.marks())
+        super().mark(kind)
+        if len(self.marks()) > before:
+            self.clearIfFixed()
+            if self.current is not None and self.current['done']:
+                self.message = self.message.split('      j = ')[0] + '   (k = next check, from here)'
+
     def moveMark(self):
         ''' m: move the nearest mark of this leg to this frame (as the nearest, it cannot pass another mark) '''
         marks = self.marks()
@@ -155,15 +171,13 @@ class StepChecker(frameStepper.FrameStepper):
         shift = abs(self.position - self.frameOf(old[0]))
         word = 'down' if old[1] == 'd' else 'up'
         if shift == 0:
-            self.message = 'the {} is on this frame already: go to the right frame first, then m'.format(word)
+            self.message = 'the {} is on this frame already: k if that is right, or go to the right frame and press m'.format(word)
             return
         new = (frameStepper.stepTime(self.times[self.position]), old[1])
         marks[marks.index(old)] = new
         marks.sort()
         self.unsaved = True
-        if self.current is not None and self.leg == self.current['leg']:   # fixed: clear its triangle
-            self.current['done'] = 'yes'
-            self.updateFlags()
+        self.clearIfFixed()
         self.message = 'moved the {} {} by {} frame{}, from {:.3f} to {:.3f} s   (k = next check, from here)'.format(
             self.leg, word, shift, '' if shift == 1 else 's', old[0], new[0])
 
@@ -171,6 +185,7 @@ class StepChecker(frameStepper.FrameStepper):
         ''' x: only the mark on this frame (never one that is out of sight) '''
         if any(self.frameOf(m[0]) == self.position for m in self.marks()):
             super().deleteMark()
+            self.clearIfFixed()
         else:
             self.message = 'no mark on this frame'
 

@@ -499,7 +499,8 @@ class FrameStepper:
             marks.sort()
             self.added.append((self.leg, t, kind))
             self.unsaved = True
-            self.inserting -= 1
+            # one mark can be enough, e.g. a foot up missed before the first foot down of the bout
+            self.inserting = 0 if self.alternates() else self.inserting - 1
             self.updateFlags()
             if self.inserting:
                 self.message = 'inserting a step in {}: {} at {:.3f} s; now mark the {}'.format(
