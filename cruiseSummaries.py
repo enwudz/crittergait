@@ -70,7 +70,8 @@ are left out when the plan is made again, also when they already have step marks
 (their steptracking sheet stays in the Excel file). They always stay in the plan as skipped,
 and nothing else is offered from the same cruise bout unless part of that bout is tracked.
 
-trackBatch runs this as step 8, and step 9 (frameStepper) works through the plan.
+trackBatch runs this as step 8, and step 9 (frameStepper) works through the plan. When an animal has finished
+its planned bouts but still has fewer than MIN_STRIDES steps, trackBatch adds more of its bouts (topUpPlan).
 """
 
 import csv
@@ -720,6 +721,53 @@ def addTrackedBouts(rows):
             0.5 * (row['end'] - row['start']) for x in extra)
     rows = [row for row in rows if not replaced(row)] + extra
     return sorted(rows, key=lambda row: (row['individual'], row['clip'], row['start'])) if extra else rows
+
+def topUpPlan(file_name=PLAN_FILE, min_strides=MIN_STRIDES, max_strides=MAX_STRIDES):
+    '''
+    add bouts to the saved plan for animals that finished all of their planned bouts but still have fewer than
+    min_strides completed steps (a planned piece can give fewer steps than expected, or be skipped). The bouts
+    are chosen as in step 8 (makePlan). Rows are only added: those already in the plan, also the skipped ones,
+    stay as they are, and nothing else is offered in place of a skipped bout. Dec 22 2026
+    returns (added, stuck):
+    added: {animal: number of bouts added now}
+    stuck: {animal: why} for the animals that need more steps but have no bouts left to add
+    '''
+    added, stuck = {}, {}
+    rows = currentPlan(file_name)
+    planned = set(row['individual'] for row in loadPlan(file_name))
+    busy = set(row['individual'] for row in rows if row['status'] in ['to do', 'started'])
+    finished = [a for a in sorted(planned - busy) if animalSteps(rows, a) < min_strides]
+    if not finished:
+        return added, stuck
+    files = findClips()
+    infos = [info for info in (readClip(f) for f in files) if info is not None]
+    waiting = set(info['individual'] for info in infos if autoWaiting(info))  # check these first (stepChecker)
+    finished = [a for a in finished if a not in waiting]
+    if not finished:
+        return added, stuck
+    plan = makePlan(files, strides=(min_strides, max_strides))
+    new = {}
+    for animal in finished:
+        p = plan.get(animal)
+        if p is None or p['steps'] is None:
+            continue  # its clips are not here, or its stride period is not known
+        new[animal] = [b for b in p['bouts'] if b['status'] == 'to do']
+        if new[animal]:
+            added[animal] = len(new[animal])
+        else:
+            stuck[animal] = 'too little cruising in its clips' if p['not_enough'] else 'no cruise bouts left to track'
+    if added:
+        with open(file_name, newline='') as f:  # as text, so the rows already there do not change
+            reader = csv.DictReader(f)
+            columns, saved = reader.fieldnames, list(reader)
+        for animal in added:
+            last = max(i for i, row in enumerate(saved) if row['individual'] == animal)
+            saved[last + 1:last + 1] = [dict(b, clip=os.path.basename(b['clip'])) for b in new[animal]]
+        with open(file_name, 'w', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=columns, extrasaction='ignore')
+            writer.writeheader()
+            writer.writerows(saved)
+    return added, stuck
 
 def animalSteps(rows, animal):
     ''' completed cruising steps of an animal so far, in the bouts of the saved plan that are not skipped '''
