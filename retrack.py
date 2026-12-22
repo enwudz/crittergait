@@ -45,7 +45,7 @@ for xl in xls:
     # see if there are steptracking sheets in this excel file
     xlworkbook = pd.ExcelFile(xl, engine='openpyxl')
     for sheet in xlworkbook.sheet_names:
-        if 'steptracking' in sheet or sheet == 'step_checks':
+        if 'steptracking' in sheet or sheet in ['step_checks', 'step_source']:
             # have steptracking data!
             print('Found ' + sheet + ' in ' + xl)
             df = pd.read_excel(xl, sheet_name=sheet)

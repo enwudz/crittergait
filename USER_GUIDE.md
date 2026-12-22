@@ -234,6 +234,18 @@ You can track more than the plan asks for, such as a whole bout instead of its m
 
 **Checking progress (stepProgress.py):** in any folder of tracked clips, run `python stepProgress.py`. For each animal it lists the completed cruising strides tracked so far, about how many more its untracked cruise bouts would give, and the total (potential), with a status: ✓ enough (18 or more), … in progress, ▸ not started, ✗ too little cruising (all of its bouts together would not reach 18) or ✗ no cruising. It counts strides the same way as the plan, works with or without a `step_tracking_plan.csv`, and changes nothing. It warns if some Excel files could not be read (for example, not downloaded from OneDrive yet).
 
+### Automatic step tracking (steps a and k)
+
+Instead of tracking every bout by hand (step 9), autoStepper can track the bouts in the plan, and you check only the marks it is unsure about. In a timed trial (one *H. exemplaris*, 18 strides, Dec 2026) this took 13 s per stride instead of 49 s, and before any check all 132 marks of a bout also tracked by hand were found within 2 frames (97% within 1).
+
+1. **Step a (autoStepper)** tracks the bouts in the plan that have no marks yet, for the animals you choose. The marks go in the sheet `autosteps_<start>-<end>`, which no other script uses. Bouts with marks made by hand are left alone.
+2. **Step k (stepChecker)** opens the bouts of one animal in the frameStepper window, one after the other, and goes straight to each mark to check: the doubtful ones (about 1 in 10 marks) and some picked at random. The question is at the top. **left / right** look around, **m** moves the nearest mark of that leg to the frame you're on, **k** = right (or fixed), next check, **a** = previous check, **q** saves and closes. All frameStepper keys work too (**i** inserts a missed step, **x** deletes the mark on this frame). You can stop at any point and carry on later.
+3. **Approve.** When the last check of the animal is done, it lists what you changed and asks whether to use the marks. **y** copies them to normal `steptracking_` sheets, so analyzeSteps (step 10) uses them, and records in the sheet `step_source` that they were tracked automatically, how many checks there were, and how many marks were moved, added or deleted. **Enter** leaves them waiting. **h** throws them away, so you can track these bouts by hand. The tracker's own marks stay in the `autosteps_` sheets.
+
+Run step 8 again after approving: if an animal has fewer completed steps than planned, it adds bouts.
+
+**What to expect.** Marks found within 2 frames of marks made by hand, in animals the tracker had not seen, before any check: *H. exemplaris* 94% (81% in a blurry video), Ramazzottius 95%, Milnesium 96% (legs 1-3), Pseudechiniscus 90%. Pseudechiniscus gets many more checks (about 1 in 3 marks). The rear legs of Milnesium are left out: track them by hand in step 9 after the check. The tracker learned from videos with 22 frames per second. For a new species, first track a slow, a medium and a fast animal by hand, and compare.
+
 ## frameStepper.py, in detail
 
 **Run:** `python frameStepper.py clip.mp4`, or step 9 in trackBatch (which opens it on the bouts chosen in step 8). Run autoTracker and analyzeTrack first: frameStepper uses the cruise bouts from `path_stats`, and the path and body direction from `pathtracking`.
@@ -280,7 +292,7 @@ Downs and ups must alternate. A **d** right after another down (or a **u** right
 
 This is based on what imports what and how recently each script was updated. It is not based on records of what you actually run, so check the last group before deleting anything.
 
-**Core pipeline (run through trackBatch):** clipMarker, splitMovie, timeStamper (old way), autoTracker, analyzeTrack, batchclipManualMeasurements, grabCritter, plotClip, clickerTracker, cruiseSummaries, frameStepper, analyzeSteps, plus combineClips (which runs critterPortraits) and compareGroups.
+**Core pipeline (run through trackBatch):** clipMarker, splitMovie, timeStamper (old way), autoTracker, analyzeTrack, batchclipManualMeasurements, grabCritter, plotClip, clickerTracker, cruiseSummaries, autoStepper and stepChecker (automatic step tracking and its check), frameStepper, analyzeSteps, plus combineClips (which runs critterPortraits) and compareGroups.
 
 **Shared libraries (not run directly):** gaitFunctions (about 2,200 lines, every function in use; almost every script depends on it), initializeClip, plotStyles, windowTools (screen size and text wrapping for the frameStepper and clipMarker windows), measureImage, manualCritterMeasurement, and rotaZoomer (runs on its own to make videos where the animal stays fixed; frameStepper no longer needs its frame folders).
 
