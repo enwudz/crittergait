@@ -234,6 +234,26 @@ def animalsNotInPlan(files):
                    if clipStatus(f)['analyzed'] and (cruiseSummaries.readClip(f) or {}).get('bouts'))
     return analyzed - cruiseSummaries.planAnimals()  # animals left out on purpose (not enough cruising) count as in it
 
+def topUp():
+    '''
+    add bouts to the plan for animals that finished theirs but still need steps (cruiseSummaries.topUpPlan), and say so.
+    returns {animal: why} for the animals that need more steps but have no bouts left
+    '''
+    added, stuck = cruiseSummaries.topUpPlan()
+    if added:
+        print('\n... bouts added to the plan, for animals with fewer than ' + str(cruiseSummaries.MIN_STRIDES) + ' completed steps:')
+        for animal, n in added.items():
+            print('      ' + animal + ': ' + str(n) + ' more bout' + ('' if n == 1 else 's'))
+    return stuck
+
+def printStuck(stuck):
+    ''' the animals that need more steps but have no bouts left to track '''
+    if stuck:
+        plan = cruiseSummaries.currentPlan()
+        print('\nFewer than ' + str(cruiseSummaries.MIN_STRIDES) + ' completed steps, and nothing more to track:')
+        for animal, why in stuck.items():
+            print('  ' + animal + '   {:g} steps: '.format(cruiseSummaries.animalSteps(plan, animal)) + why)
+
 def boutsToTrack():
     ''' {animal: [rows of the plan]} with no step marks yet, by hand or automatic '''
     animals = {}
@@ -289,6 +309,8 @@ MENU_WIDTH = 86
 def mainMenu():
     group = ''
     suggestion = None
+    with inFolder(CLIPS_FOLDER):
+        topUp()
     print('\n' + '═' * MENU_WIDTH)
     for step in STEPS:
         key, script, label, description, step_group, files_fn, done_key, needs_key = step
@@ -645,7 +667,9 @@ def chooseAnimals(animals, describe, one_only=False):
 
 def runAutoSteps():
     ''' autoStepper on the bouts in the plan that have no marks yet, for the animals chosen '''
+    stuck = topUp()
     animals = boutsToTrack()
+    printStuck(stuck)
     if not animals:
         print('\n==> No bouts to track: run 8 (choose bouts) first, or check the automatic ones with k')
         return
@@ -684,6 +708,7 @@ def runPlan(step):
     ''' frameStepper on the bouts in the plan, one after another '''
     import frameStepper
     while True:
+        stuck = topUp()
         plan = cruiseSummaries.currentPlan()
         if len(plan) == 0:
             print('\nNo step tracking plan yet: run 8 (choose bouts) first.')
@@ -699,7 +724,8 @@ def runPlan(step):
         for i, row in enumerate(plan):
             if row['individual'] != animal:
                 animal = row['individual']
-                print('  ' + animal + '  ({:g} completed steps)'.format(cruiseSummaries.animalSteps(plan, animal)))
+                print('  ' + animal + '  ({:g} completed steps'.format(cruiseSummaries.animalSteps(plan, animal)) +
+                      (', needs ' + str(cruiseSummaries.MIN_STRIDES) + ': ' + stuck[animal] if animal in stuck else '') + ')')
             print('  ' + str(i + 1).rjust(4) + '  ' + cruiseSummaries.MARKS[row['status']].ljust(10) + '  ' +
                   row['clip'].ljust(width) + '  ' + (str(row['start']) + '-' + str(row['end'])).ljust(15) +
                   '{:5.1f} s'.format(row['duration']) +
@@ -729,7 +755,7 @@ def runPlan(step):
             row = plan[int(entry[1:]) - 1]
             cruiseSummaries.setStatus(row['clip'], row['start'], 'skipped', sheet=row['sheet'])
             print('... skipped ' + row['clip'] + ' ' + str(row['start']) + '-' + str(row['end']) +
-                  '. Run 8 (choose bouts) again to choose another bout for ' + row['individual'])
+                  '. If ' + row['individual'] + ' needs more steps after its other bouts, more are added')
             continue
         if entry == '':
             index = todo[0]

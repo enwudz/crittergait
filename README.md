@@ -82,7 +82,7 @@ The menu is in three sections. For each step it shows how many clips (or bouts) 
      s  status of every clip      q  quit
 ```
 
-Step **8** (`cruiseSummaries.py`) chooses cruise bouts from each animal's clips (closest to its average speed while moving first) so that it gets up to 20 completed steps while cruising (at least 18), and saves the plan in `step_tracking_plan.csv`. Step **9** works through the plan one bout at a time.
+Step **8** (`cruiseSummaries.py`) chooses cruise bouts from each animal's clips (closest to its average speed while moving first) so that it gets up to 20 completed steps while cruising (at least 18), and saves the plan in `step_tracking_plan.csv`. Step **9** works through the plan one bout at a time. When an animal has finished its bouts but still has fewer than 18 completed steps, more of its bouts are added to the plan automatically (if it has any left).
 
 To choose clips, type **n** (every clip not done yet), **a** (all), **3**, **2-5**, **5-** or **1,3,7**. `python trackBatch.py status` prints a table of what has been done for each clip.
 
