@@ -13,8 +13,9 @@ unsure about, plus some picked at random (they are not labelled, so you look at 
 
 keys (all the other frameStepper keys work too):
     left / right arrow   look at the frames around the mark
-    m                    move the nearest mark of this leg to the frame you are on
-    k                    this one is right (or fixed now): go to the next check
+    m                    move the nearest mark of this leg to the frame you are on (this also clears the check)
+    k                    this one is right (or fixed now): go to the next check. Works from any frame:
+                         no need to go back to the triangle
     a                    go back to the previous check
     c                    skip to the next check, without marking this one as done
     i, then u and d      add a step that was missed (in either order)
@@ -61,6 +62,7 @@ class StepChecker(frameStepper.FrameStepper):
     def __init__(self, *args, **kwargs):
         self.checks = []       # rows of the auto_checks sheet for this bout (dicts), in order
         self.current = None    # the check we are at
+        self.finished = False  # went past the last check
         super().__init__(*args, **kwargs)
 
     def setChecks(self, checks):
@@ -86,6 +88,7 @@ class StepChecker(frameStepper.FrameStepper):
     def goToCheck(self, check):
         self.save()
         self.current = check
+        self.finished = False
         self.leg = check['leg']
         self.playing = False
         self.inserting = 0
@@ -98,6 +101,7 @@ class StepChecker(frameStepper.FrameStepper):
         todo = self.todo()
         if not todo:
             self.save()
+            self.finished = True
             self.message = 'all checks in this bout are done: q to go on   (a = back to the last one)'
             return
         later = [c for c in todo if self.current and c['number'] > self.current['number']]
@@ -109,7 +113,7 @@ class StepChecker(frameStepper.FrameStepper):
         if self.current is None:
             return
         before = [c for c in self.checks if c['number'] < self.current['number']]
-        check = self.current if not self.todo() else before[-1] if before else None
+        check = self.current if self.finished else before[-1] if before else None
         if check is None:
             self.message = 'this is the first check in this bout'
             return
@@ -149,7 +153,10 @@ class StepChecker(frameStepper.FrameStepper):
         marks[marks.index(old)] = new
         marks.sort()
         self.unsaved = True
-        self.message = 'moved the {} {} by {} frame{}, from {:.3f} to {:.3f} s   (k = next check)'.format(
+        if self.current is not None and self.leg == self.current['leg']:   # fixed: clear its triangle
+            self.current['done'] = 'yes'
+            self.updateFlags()
+        self.message = 'moved the {} {} by {} frame{}, from {:.3f} to {:.3f} s   (k = next check, from here)'.format(
             self.leg, word, shift, '' if shift == 1 else 's', old[0], new[0])
 
     def deleteMark(self):
