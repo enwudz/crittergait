@@ -434,7 +434,8 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                     parts, free = restOfBout(s, e, period, [t[:2] for t in taken_here])
                 else:
                     parts = segments(s, e, period)
-                    free = gaps(s, e, parts, min_piece) if len(parts) > 1 else []
+                    # also around a single segment in the middle of a long bout (Dec 22 2026)
+                    free = gaps(s, e, parts, min_piece) if parts != [(s, e)] else []
                 pieces = [(ps, pe, False) for ps, pe in parts] + [(ps, pe, True) for ps, pe in free]
                 for ps, pe, is_gap in pieces:
                     if pe - ps < min_piece - 1e-6:
@@ -665,6 +666,7 @@ def currentPlan(file_name=PLAN_FILE):
         else:
             row['status'] = 'done' if legs_marked >= info['num_legs'] else 'started'
             row[STEPS] = medianSteps([info['steps'][row['sheet']]])
+            row[COUNTED] = round(cruisingSeconds(info, row['start'], row['end']), 3)
     return rows
 
 def animalSteps(rows, animal):
@@ -727,9 +729,7 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
                 else '   (part of ' + b['cruise bout'] + ')'
             if b['cruise bout'] == 'not a cruise bout':
                 part = '   (not a cruise bout)'
-            if b['status'] in ['done', 'started'] and counted(b) < b['duration'] - 0.5:
-                part = '   ({:.1f} s of it is cruising)'.format(counted(b)) if counted(b) > 0 \
-                    else '   (not cruising: does not count)'
+            part = cruisingText(b) or part
             print('     ' + MARKS[b['status']].ljust(10) + '  ' + os.path.basename(b['clip']).ljust(width) + '  ' +
                   (str(b['start']) + '-' + str(b['end'])).ljust(15) + '{:5.1f} s'.format(b['duration']) +
                   speedText(b[SPEED]).rjust(8) + ' BL/s' + (stepText(b) if in_steps else '') + part)
@@ -746,6 +746,13 @@ def printPlan(plan, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS):
           ' with all planned bouts tracked, ' + str(todo_bouts) + ' bout' + ('' if todo_bouts == 1 else 's') + ' to do')
     if short:
         print('Not enough cruising for the target: ' + ', '.join(short))
+
+def cruisingText(bout):
+    ''' a note for a tracked bout that is not all cruising (e.g. tracked before the cruise speed changed), or '' '''
+    if bout['status'] not in ['done', 'started'] or counted(bout) >= bout['duration'] - 0.5:
+        return ''
+    return '   ({:.1f} s of it is cruising)'.format(counted(bout)) if counted(bout) > 0 \
+        else '   (not cruising: does not count)'
 
 def stepText(bout):
     ''' the steps in a bout of the plan: completed, or about how many to expect '''
