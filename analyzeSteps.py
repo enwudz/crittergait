@@ -457,11 +457,23 @@ def get_next_event(event_time, event_times):
         next_event_time = event_times[next_event_ind[0]]
     return next_event_time
     
+def meanOrBlank(values):
+    ''' average of a list of numbers (these can be text), or nan (a blank cell in excel) if the list is empty '''
+    return np.mean([float(x) for x in values]) if len(values) > 0 else np.nan
+
 def saveStepStats(legs, step_data_df, excel_filename):
     
     # we only want to save the stats for steps that occur during cruise bouts
     cruise_steps = step_data_df[step_data_df.cruising_during_step==True]
     
+    # a leg can have steps but none of them while cruising (e.g. steps outside the cruise bouts):
+    # its averages are left blank
+    no_cruise_steps = [leg for leg in legs if not (cruise_steps.legID==leg).any()]
+    if len(no_cruise_steps) == len(legs):
+        print('... no steps while cruising in this clip: averages in step_stats are blank')
+    elif no_cruise_steps:
+        print('... no steps while cruising for ' + ', '.join(no_cruise_steps) + ': averages in step_stats are blank for these legs')
+
     stance_time = []
     swing_time = []
     gait_cycle = []
@@ -469,12 +481,13 @@ def saveStepStats(legs, step_data_df, excel_filename):
     distances = []
     
     for leg in legs:
-        stance_time.append(np.mean([float(x) for x in cruise_steps[cruise_steps.legID==leg]['stance'].values]))
-        swing_time.append(np.mean([float(x) for x in cruise_steps[cruise_steps.legID==leg]['swing'].values]))
-        gait_cycle.append(np.mean([float(x) for x in cruise_steps[cruise_steps.legID==leg]['gait'].values]))
-        duty_factor.append(np.mean([float(x) for x in cruise_steps[cruise_steps.legID==leg]['duty'].values]))
+        leg_steps = cruise_steps[cruise_steps.legID==leg]
+        stance_time.append(meanOrBlank(leg_steps['stance'].values))
+        swing_time.append(meanOrBlank(leg_steps['swing'].values))
+        gait_cycle.append(meanOrBlank(leg_steps['gait'].values))
+        duty_factor.append(meanOrBlank(leg_steps['duty'].values))
         try: # this will only work if analyzePath has already been run . . . 
-            distances.append(np.mean([float(x) for x in cruise_steps[cruise_steps.legID==leg]['distance_during_step'].values]))
+            distances.append(meanOrBlank(leg_steps['distance_during_step'].values))
         except:
             distances.append(0)
         
