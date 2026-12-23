@@ -24,9 +24,9 @@ The menu has three sections:
         saves the plan in step_tracking_plan.csv; 9 (frameStepper) works through it.
         Or a (autoStepper) tracks them automatically, and k (stepChecker) is a quick check of the
         marks it was unsure about: only then are the steps used
-        m (leg4Length) measures the rear legs, at full stretch, in the clips that have steps but no
-        leg 4 length yet: automatically for H. exemplaris and Ramazzottius, by hand for other taxa
-        (frameStepper starts this by itself after a clip; stepChecker does not)
+        m (leg4Length) is for the rear legs, at full stretch: you trace the crease and click the
+        tip, in each clip with steps (one clip per animal for H. exemplaris and Ramazzottius).
+        For those two it then offers to add the automatic lengths, which need no windows
 For each step it shows how many clips (or bouts) still need it, and it suggests
 the next step. Choosing clips:  n = every clip that still needs this step,
 a = all, 3 = one clip, 2-5 = a range, 5- = from 5 to the end, 1,3,7 = a list.
@@ -109,7 +109,7 @@ def excelStatus(movie_file):
     ''' what has been done for this clip, from its excel file only (cached until the file changes) '''
     excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
     status = {'excel': False, 'tracked': False, 'analyzed': False, 'measured': False,
-              'steps': False, 'steps_analyzed': False, 'legs_measured': False, 'step_sheets': [],
+              'steps': False, 'steps_analyzed': False, 'legs_measured': False, 'legs_auto': False, 'step_sheets': [],
               'flagged': False, 'warning': '', 'track_ok': False}
     if not os.path.exists(excel_file):
         return status
@@ -138,7 +138,10 @@ def excelStatus(movie_file):
                     status['warning'] = str(row[1]).strip()
         status['step_sheets'] = [s for s in sheets if s.startswith('steptracking')]
         status['steps_analyzed'] = 'step_timing' in sheets
-        status['legs_measured'] = 'leg4_length' in sheets
+        status['legs_auto'] = 'leg4_length_auto' in sheets
+        if 'leg4_length' in sheets:  # marked by hand, or automatic lengths from an older version of leg4Length
+            automatic = any(row[:2] == ('method', 'automatic') for row in wb['leg4_length'].iter_rows(values_only=True))
+            status['legs_auto' if automatic else 'legs_measured'] = True
         status['track_ok'] = status['tracked'] and not status['flagged']
         wb.close()
     except Exception:
@@ -201,7 +204,7 @@ STEPS = [
     ('a', 'autoStepper.py', 'autoStepper', 'track the chosen bouts automatically, then k', STEPPING, clips, 'steps', 'analyzed'),
     ('k', 'stepChecker.py', 'stepChecker', 'quick check of automatic steps, then approve', STEPPING, clips, 'steps', 'analyzed'),
     ('9', 'frameStepper.py', 'frameStepper', 'record leg up/down times in the chosen bouts', STEPPING, clips, 'steps', 'analyzed'),
-    ('m', 'leg4Length.py', 'leg4Length', 'leg 4 length at full stretch, without claws', STEPPING, clipsWithSteps, 'legs_measured', 'steps'),
+    ('m', 'leg4Length.py', 'leg4Length', 'mark leg 4 at full stretch: crease, then tip', STEPPING, clipsWithSteps, 'legs_measured', 'steps'),
     ('10', 'analyzeSteps.py', 'analyzeSteps', 'step timing and gait styles', STEPPING, clips, 'steps_analyzed', 'steps'),
     ('g', 'plotClip.py', 'plotClip', 'look at the steps: steps, coordination, gaits', STEPPING, clips, None, 'steps_analyzed'),
 ]
@@ -234,8 +237,14 @@ def countSteps(step):
         return files, sum(len(sheets) for sheets in boutsToCheck(files).values())
     if done_key is None:
         return files, len(files)
-    todo = [f for f in files if needsStep(f, done_key, needs_key)]
-    return files, len(todo)
+    return files, len(filesToDo(step, files))
+
+def filesToDo(step, files):
+    key, script, label, description, group, files_fn, done_key, needs_key = step
+    if script == 'leg4Length.py':  # one clip per animal in some taxa
+        import leg4Length
+        return leg4Length.toMark(files, [f for f in files if clipStatus(f)[done_key]])
+    return [f for f in files if needsStep(f, done_key, needs_key)]
 
 def animalsNotInPlan(files):
     ''' animals with cruise bouts in their analyzed clips that are not in the step tracking plan '''
@@ -387,7 +396,9 @@ def printStatus():
         tracked = '!' if s['flagged'] else mark('tracked')
         print('  ' + os.path.splitext(f)[0].ljust(width) + tracked.center(7) + '  ' + mark('analyzed').center(8) +
               '  ' + mark('measured').center(8) + '  ' + mark('steps').center(5) + '  ' + mark('steps_analyzed').center(14) +
-              '  ' + mark('legs_measured').center(13))
+              '  ' + ('a' if s['legs_auto'] and not s['legs_measured'] else mark('legs_measured')).center(13))
+    if any(clipStatus(f)['legs_auto'] for f in files):
+        print('\n  legs measured: ✓ = marked by hand, a = automatic only')
     if any(clipStatus(f)['flagged'] for f in files):
         print('\n  ! = bad track (flagged): track it again with 4 (clickerTracker)')
 
@@ -401,7 +412,8 @@ def chooseFiles(step, one_only=False):
     if len(files) == 0:
         print('\n==> No files for ' + label + ' here.')
         return []
-    todo = [i for i, f in enumerate(files) if done_key is not None and needsStep(f, done_key, needs_key)]
+    needed = filesToDo(step, files) if done_key is not None else []
+    todo = [i for i, f in enumerate(files) if f in needed]
 
     print('\n' + label + ': ' + description + '\n')
     for i, f in enumerate(files):
@@ -414,6 +426,8 @@ def chooseFiles(step, one_only=False):
                 line += '   ✓ done'
             elif needs_key is not None and not s[needs_key]:
                 line += '   (needs ' + needs_key.replace('_', ' ') + ' first)'
+            elif script == 'leg4Length.py':
+                line += '   <- to mark' if f in needed else '   (one clip per animal is enough)'
         print(line)
 
     if one_only:
@@ -499,6 +513,9 @@ def runStep(step):
     if script == 'frameStepper.py':  # one bout at a time, from the plan
         runPlan(step)
         return
+
+    if script == 'leg4Length.py' and len(filesToDo(step, files_fn())) == 0:  # all marked
+        offerAutoLengths()
 
     selected = chooseFiles(step)
     if needs_key is not None:  # leave out clips that are not ready for this step
@@ -720,16 +737,32 @@ def runStepChecks():
             return
 
 def runLegLengths(files):
-    ''' leg4Length on these clips: automatic for the taxa it was tested on, by hand (one leg at a time) for others '''
+    ''' leg4Length: mark the rear legs in these clips, then automatic lengths where they are missing '''
     import leg4Length
     again = [f for f in files if clipStatus(f)['legs_measured']]
-    if again and not askYesNo('\n' + str(len(again)) + ' of these clips already ' + ('has' if len(again) == 1 else 'have') +
-                              ' a leg 4 length. Measure them again (the old ones are kept in leg_measures/)?', default=False):
+    if again and not askYesNo('\n' + str(len(again)) + ' of these clips already ' + ('was' if len(again) == 1 else 'were') +
+                              ' marked. Mark them again (the old marks are kept in leg_measures/)?', default=False):
         files = [f for f in files if f not in again]
-    if not files:
+    results = runLegs(files, 'hand') if files else {}
+    if any(r[0] == 'quit' for r in results.values()):
         return
+    offerAutoLengths()
+
+def offerAutoLengths():
+    import leg4Length
+    files = clipsWithSteps()
+    missing = leg4Length.toMeasure(files, [f for f in files if clipStatus(f)['legs_auto'] or f in _no_auto_length])
+    if missing and askYesNo('\n' + str(len(missing)) + ' clip' + (' has' if len(missing) == 1 else 's have') +
+                            ' no automatic lengths yet. Measure them now? (no windows)'):
+        results = runLegs(missing, 'auto')
+        _no_auto_length.update(f for f, r in results.items() if r[0] == 'no data')
+
+_no_auto_length = set()  # clips that could not be measured automatically: not offered again until trackBatch restarts
+
+def runLegs(files, how):
+    import leg4Length
     results = {}
-    outcome = runOne('leg4Length', lambda movies: results.update(leg4Length.measureClips(movies)), files)
+    outcome = runOne('leg4Length', lambda movies: results.update(leg4Length.measureClips(movies, how)), files)
     print('\n' + '-' * 70)
     if outcome not in ['ok', 'stopped']:
         print('problem: ' + outcome)
@@ -737,9 +770,11 @@ def runLegLengths(files):
     for f, (result, message) in results.items():
         if result == 'no data':
             print('   not measured: ' + f + '  ->  ' + message)
-    left = sum(not clipStatus(f)['legs_measured'] for f in clipsWithSteps())
-    print(str(left) + (' clip' if left == 1 else ' clips') + ' with steps still without a leg 4 length')
+    if how == 'hand':
+        left = len(filesToDo(stepByKey('m'), clipsWithSteps()))
+        print(str(left) + (' clip' if left == 1 else ' clips') + ' still to mark')
     print('-' * 70)
+    return results
 
 def runPlan(step):
     ''' frameStepper on the bouts in the plan, one after another '''
