@@ -32,9 +32,13 @@ lift-off). Needs clips of about 22 frames per second. A bout in which the body b
 left out.
 
 By hand: up to 3 steps of the left leg, then of the right leg, one leg at a time. For each step:
-    1  click the end of the gap between the two rear legs (where they meet)
+    1  click where the two rear legs meet: the end of the gap between them
+         a see-through flap across the gap (Pseudechiniscus): ignore it, and click where the edges
+         of the legs meet behind it
+         legs lying against each other (Milnesium): click the inner end of the crack between them,
+         not the open gap, which ends almost at the claws
     2  drag along the leg, ending where the claws start. Only the tip and the direction count: the
-       red dot shows the base, level with the end of the gap
+       red dot shows the base, level with where the legs meet
     Return   keep it, go to the next step     r  do this one again
     n  another step of this leg               m  this leg cannot be seen: go on with the other leg
     left / right arrow  one frame back / on   z  zoom
@@ -587,7 +591,7 @@ def combineLengths(clips):
 #### by hand ###################################################################
 
 class LegMarker:
-    ''' one stretched leg at a time: click the end of the gap between the legs, then drag along the leg to its tip '''
+    ''' one stretched leg at a time: click where the legs meet, then drag along the leg to its tip '''
 
     def __init__(self, movie, info):
         from legMeasure import LegMeasurer
@@ -653,7 +657,7 @@ class LegMarker:
         axis = (tip - a) / np.hypot(*(tip - a))
         length = float((tip - self.gap) @ axis)
         self.line = (tip, tip - axis * length) if length > 0 else None
-        self.message = '' if self.line else 'the tip is not beyond the gap: drag from the body to the claws'
+        self.message = '' if self.line else 'the tip is not beyond where the legs meet: drag from the body to the claws'
 
     def keep(self):
         if not self.line:
@@ -680,7 +684,7 @@ class LegMarker:
         if self.line:
             title, color = 'Return = keep it   (r = again)', (0, 0, 200)
         elif self.gap is None:
-            title, color = '{} rear leg ({}): click the END OF THE GAP between the rear legs'.format(side, self.leg), (40, 150, 40)
+            title, color = '{} rear leg ({}): click WHERE THE TWO REAR LEGS MEET'.format(side, self.leg), (40, 150, 40)
         else:
             title, color = '{} rear leg ({}): drag along the leg to where the claws start'.format(side, self.leg), (0, 110, 220)
         info = '{} step {} of {}   frame {}, just before this leg lifts off   {}'.format(
@@ -802,7 +806,7 @@ def measureClips(movies, how=None, jobs=4):
                 for movie, result in pool.imap_unordered(_auto, automatic):
                     report(movie, result)
     if by_hand:
-        print('\nMarking leg 4 by hand in {} clip{}: click the end of the gap, drag along the leg, then Return'.format(
+        print('\nMarking leg 4 by hand in {} clip{}: click where the two rear legs meet, drag along the leg, then Return'.format(
             len(by_hand), '' if len(by_hand) == 1 else 's'))
     for movie in by_hand:
         print('\n' + movie)
