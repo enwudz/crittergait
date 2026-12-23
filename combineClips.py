@@ -22,7 +22,7 @@ Combine the data from every clip in this folder into one excel file,
                      (a clip far from the animal's other clips, or an animal far from the
                      others, scaled to body length; see legMeasure.combineMeasures)
     leg4_length      one row per clip: length of the rear legs at full stretch, without claws
-                     (leg4Length.py: beyond the trunk, and beyond the gap between the legs)
+                     (leg4Length.py: beyond the trunk, the gap between the legs, or the crease)
     leg4_summaries   one row per individual: the mean of its clips for each leg, then of the two legs
 
 It also saves one picture of each individual that has none yet, in critter_portraits/
