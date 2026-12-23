@@ -48,6 +48,11 @@ By hand: up to 3 steps of the left leg, then of the right leg, one leg at a time
     left / right arrow  one frame back / on   z  zoom
     k  skip this clip                         q  quit
 
+Milnesium (HOP_TAXA) often hops: both rear legs lift off together, so just before that both are
+stretched. There you mark the left and then the right leg in the same picture, for up to 3 hops
+(n = another hop, for both legs). In a clip with fewer hops, the steps with the smallest time between
+the two lift-offs come next; the window says so.
+
 Saved in leg4_length: the length of each leg and their mean, in pixels, um and body lengths
 (body length = the manual length if there is one, else the tracked length), how it was measured,
 and anything to check. The measured steps are listed next to it. A picture for checking is saved
@@ -76,6 +81,8 @@ AUTO_FPS = (20, 24)         # frames per second it was tested at
 HAND_STEPS = 3              # steps of each leg to mark by hand
 MIN_CREASE = 12             # by hand: a shorter drag (screen pixels) is a click: no crease to see
 MIN_CREASE_SINE = .35       # by hand: the leg must cross the crease at more than about 20 degrees
+HOP_TAXA = ['milnesium']    # by hand: both legs in the same picture, just before a hop
+HOP_TIME = .1               # both rear legs lift off within this many seconds (2 frames at 22 fps): a hop
 HAND_TIME = .09             # seconds before lift-off (2 frames at 22 frames per second)
 FEW_STEPS = 3               # fewer steps than this: check
 SIDE_DIFFERENCE = .25       # left and right differ by more than this fraction: check
@@ -605,8 +612,12 @@ class LegMarker:
         self.viewer = LegMeasurer(movie, None, [], info['path'], info['stats'])
         self.info = info
         ups = {leg: sorted({(float(t), bout) for bout, u in info['bouts'].items() for t in u[leg]}) for leg in ('L4', 'R4')}
-        self.steps = {leg: self.spread(ups[leg]) for leg in ups}
+        self.together = isTaxon(movie, HOP_TAXA) and bool(ups['L4'] and ups['R4'])      # both legs before a hop
+        self.apart = {}                                      # frame: seconds between the two lift-offs
+        self.steps = {leg: self.spread(ups[leg]) for leg in ups} if not self.together else \
+            dict.fromkeys(('L4', 'R4'), self.hops(ups))
         self.done, self.pictures = [], []
+        self.before_hop = 0                                  # marks kept before this hop
         self.leg, self.index, self.kept = 'L4', 0, 0
         self.message, self.result = '', None
         self.window = 'leg4Length: ' + os.path.basename(movie)
@@ -619,6 +630,39 @@ class LegMarker:
         n = len(steps)
         first = sorted({int((i + .5) * n / HAND_STEPS) for i in range(HAND_STEPS)}) if n > HAND_STEPS else list(range(n))
         return [steps[i] for i in first] + [steps[i] for i in range(n) if i not in first]
+
+    def hops(self, ups):
+        ''' (frame just before both legs lift off, bout): first the hops, then the other steps, the closest first '''
+        pairs = []
+        for left, bout in ups['L4']:
+            right = min([t for t, b in ups['R4'] if b == bout], key=lambda t: abs(t - left), default=None)
+            if right is not None:
+                pairs.append((min(left, right), bout, abs(left - right)))
+        limit = HOP_TIME + .25 * np.median(np.diff(self.info['times']))
+        found = self.spread([p[:2] for p in pairs if p[2] <= limit])
+        others = [self.spread([p[:2]])[0] for p in sorted(pairs, key=lambda p: p[2]) if p[2] > limit]
+        for first, bout, apart in pairs:
+            frame = self.spread([(first, bout)])[0][0]
+            self.apart[frame] = min(apart if apart > limit else 0, self.apart.get(frame, np.inf))
+        return list(dict.fromkeys(found + others))
+
+    def nextHop(self):
+        if len(self.done) > self.before_hop:
+            self.kept += 1
+        if self.kept >= HAND_STEPS or self.index + 1 >= len(self.steps['L4']):
+            self.result = 'save' if self.done else 'skip'
+            return
+        self.leg, self.index, self.before_hop = 'L4', self.index + 1, len(self.done)
+        self.goToStep()
+
+    def otherHop(self):
+        ''' n: leave this hop out for both legs '''
+        if self.index + 1 >= len(self.steps['L4']):
+            self.message = 'no other hop (m = go on without this leg)'
+            return
+        del self.done[self.before_hop:], self.pictures[self.before_hop:]
+        self.leg, self.index = 'L4', self.index + 1
+        self.goToStep()
 
     def goToStep(self):
         self.frame, self.bout = self.steps[self.leg][self.index]
@@ -636,6 +680,13 @@ class LegMarker:
             self.goToStep()
 
     def nextLeg(self):
+        if self.together:
+            if self.leg == 'L4':
+                self.leg = 'R4'                              # the other leg in the same picture
+                self.clear()
+            else:
+                self.nextHop()
+            return
         if self.leg == 'R4' or not self.steps['R4']:
             self.result = 'save' if self.done else 'skip'
             return
@@ -695,6 +746,9 @@ class LegMarker:
         view = cv2.resize(view, (int(view.shape[1] * height / view.shape[0]), height), interpolation=cv2.INTER_AREA)
         cv2.putText(view, '{} frame {}'.format(self.leg, self.frame + 1), (8, 24), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 0, 0), 1, cv2.LINE_AA)
         self.pictures.append((self.leg, view))
+        if self.together:
+            self.nextLeg()
+            return
         self.kept += 1
         if self.kept >= HAND_STEPS:
             self.nextLeg()
@@ -708,12 +762,20 @@ class LegMarker:
         if self.line:
             title, color = 'Return = keep it   (r = again)', (0, 0, 200)
         elif self.gap is None:
-            title, color = '{} rear leg ({}): drag along the CREASE, from where the legs meet (no crease: click there)'.format(side, self.leg), (40, 150, 40)
+            title, color = '{} rear leg ({}): drag along the CREASE from {}'.format(
+                side, self.leg, 'the end of the crack' if self.together else 'where the legs meet'), (40, 150, 40)
         else:
             title, color = '{} rear leg ({}): drag along the leg to where the claws start'.format(side, self.leg), (0, 110, 220)
-        info = '{} step {} of {}   frame {}, just before this leg lifts off   {}'.format(
-            self.leg, self.kept + 1, min(HAND_STEPS, len(self.steps[self.leg])), self.frame + 1, self.message)
-        keys = 'r again   n other step   m cannot see this leg   arrows 1 frame   z zoom   k skip clip   q quit'
+        when = 'just before this leg lifts off'
+        if self.together:
+            apart = self.apart.get(self.steps[self.leg][self.index][0], 0)
+            when = 'just before a hop' if not apart else 'NOT a hop: the legs lift off {:.2f} s apart'.format(apart)
+        what = 'hop' if self.together else 'step'
+        info = '{} {} {} of {}   frame {}, {}   {}'.format(
+            self.leg, what, self.kept + 1, min(HAND_STEPS, len(self.steps[self.leg])), self.frame + 1, when, self.message)
+        if self.gap is None and not self.message:
+            info += '(no crease to see: just click)'
+        keys = 'r again   n other {}   m cannot see this leg   arrows 1 frame   z zoom   k skip clip   q quit'.format(what)
         for text, y, size, c in [(title, 44, .9, color), (info, 90, .7, (40, 40, 40)), (keys, 124, .7, (40, 40, 40))]:
             cv2.putText(banner, text, (int(14 * v.ui), int(y * v.ui)), cv2.FONT_HERSHEY_SIMPLEX, size * v.ui, c, max(1, int(2 * v.ui)), cv2.LINE_AA)
         return np.vstack([banner, view])
@@ -742,7 +804,9 @@ class LegMarker:
         elif char in ('r', 'x'):
             self.clear()
         elif char == 'n':
-            if self.index + 1 < len(self.steps[self.leg]):
+            if self.together:
+                self.otherHop()
+            elif self.index + 1 < len(self.steps[self.leg]):
                 self.nextStep()
             else:
                 self.message = 'no other step of this leg (m = go on without it)'
@@ -783,22 +847,27 @@ def measureHand(movie):
         return 'no data', str(problem)
     result = marker.run()
     if result == 'save':
-        save(movie, excel, info, marker.done, 'by hand')
+        save(movie, excel, info, marker.done, 'by hand, both legs before a hop' if marker.together else 'by hand')
         savePicture(movie, [[im for leg, im in marker.pictures if leg == side] for side in ('L4', 'R4')])
     return result, ''
 
 
 #### many clips ################################################################
 
-def isAutomatic(movie):
-    ''' True if the automatic measurement was tested on this clip's taxon '''
+def isTaxon(movie, taxa):
+    ''' True if one of taxa is in the folder name, the clip name or the species of this clip '''
     names = [os.path.basename(os.path.dirname(os.path.abspath(movie))), os.path.basename(movie)]
     try:
         info = gaitFunctions.loadIdentityInfo(movie, os.path.splitext(movie)[0] + '.xlsx') or {}
         names.append(str(info.get('species', '')))
     except Exception:
         pass
-    return any(taxon in name.lower() for taxon in AUTO_TAXA for name in names)
+    return any(taxon in name.lower() for taxon in taxa for name in names)
+
+
+def isAutomatic(movie):
+    ''' True if the automatic measurement was tested on this clip's taxon '''
+    return isTaxon(movie, AUTO_TAXA)
 
 
 def measureClips(movies, how=None, jobs=4):
