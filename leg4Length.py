@@ -36,8 +36,8 @@ left out.
 By hand: up to 3 steps of the left leg, then of the right leg, one leg at a time. For each step:
     1  click where the two rear legs meet: the end of the gap between them. Pseudechiniscus: ignore the
        see-through flap across the gap, and click where the edges of the legs meet behind it
-    2  drag along the crease where the leg joins the body, across the leg. It can lie a bit further in
-       than where the legs meet. No crease to see: just click
+    2  trace the crease where the leg joins the body, across the whole leg. It is often a curve that
+       bends in towards the body: follow it with the button held down. No crease to see: just click
     3  drag along the leg, ending where the claws start. Only the tip and the direction count: the
        red dot shows the base, on the crease. The purple dot is level with where the legs meet: that
        length (beyond the gap) is saved too
@@ -605,6 +605,26 @@ def combineLengths(clips):
 
 #### by hand ###################################################################
 
+def toCrease(tip, axis, crease, straight):
+    '''
+    distance from the tip, back along the leg, to where it crosses the crease (nan if it does not).
+    crease: points along a traced curve; straight: a line through its two ends, which can be longer
+    '''
+    crease = np.array(crease, float)
+    a, along = crease[:-1], np.diff(crease, axis=0)
+    across = axis[0] * along[:, 1] - axis[1] * along[:, 0]
+    offset = tip - a
+    with np.errstate(divide='ignore', invalid='ignore'):
+        lengths = (offset[:, 0] * along[:, 1] - offset[:, 1] * along[:, 0]) / across
+        where = (offset[:, 0] * axis[1] - offset[:, 1] * axis[0]) / -across      # 0 to 1: within this piece
+    if straight:
+        found = np.abs(across) > MIN_CREASE_SINE * np.hypot(*along.T)
+    else:
+        found = (where >= 0) & (where <= 1)
+    lengths = lengths[found & (lengths > 0)]
+    return float(lengths.min()) if len(lengths) else np.nan
+
+
 class LegMarker:
     ''' one stretched leg at a time: mark where the legs meet, the crease where it joins the body, and the leg to its tip '''
 
@@ -672,7 +692,7 @@ class LegMarker:
 
     def clear(self):
         self.gap, self.crease, self.drag = None, None, None    # gap: where the legs meet
-                                                             # crease: its two ends (() if there is none to see)
+                                                             # crease: points along it (() if there is none to see)
         self.line, self.level = None, None      # line: (tip, base), level: the base level with the gap (movie pixels)
 
     def nextStep(self):
@@ -705,9 +725,10 @@ class LegMarker:
         if self.gap is not None:
             cv2.drawMarker(view, point(self.gap), PURPLE, cv2.MARKER_CROSS, 22 * k, 2 * k, cv2.LINE_AA)
         if self.crease:
-            cv2.line(view, point(self.crease[0]), point(self.crease[1]), (40, 150, 40), 2 * k, cv2.LINE_AA)
+            cv2.polylines(view, [np.array([point(p) for p in self.crease])], False, (40, 150, 40), 2 * k, cv2.LINE_AA)
         if self.drag:
-            cv2.line(view, *[tuple(int(q) for q in p) for p in self.drag], (0, 140, 255), 2 * k, cv2.LINE_AA)
+            path = self.drag if self.tracing() else [self.drag[0], self.drag[-1]]
+            cv2.polylines(view, [np.array(path, int)], False, (0, 140, 255), 2 * k, cv2.LINE_AA)
         if self.line:
             tip, base = [point(p) for p in self.line]
             cv2.line(view, tip, base, (0, 0, 230), 2 * k, cv2.LINE_AA)
@@ -727,14 +748,15 @@ class LegMarker:
         elif not self.crease:
             self.line = (tip, self.level)
         else:
-            along = (self.crease[1] - self.crease[0]) / np.hypot(*(self.crease[1] - self.crease[0]))
-            across = axis[0] * along[1] - axis[1] * along[0]          # sine of the angle between leg and crease
-            offset = tip - self.crease[0]
-            length = (offset[0] * along[1] - offset[1] * along[0]) / across if abs(across) > MIN_CREASE_SINE else np.nan
+            length = toCrease(tip, axis, self.crease, straight=self.together)
             if length > 0:
                 self.line = (tip, tip - axis * length)
             else:
                 self.message = 'the leg does not cross the crease: r = again'
+
+    def tracing(self):
+        ''' True if the next drag is a curved crease, traced freehand '''
+        return self.gap is not None and self.crease is None and not self.together
 
     def keep(self):
         if not self.line:
@@ -769,7 +791,7 @@ class LegMarker:
                 else ('{} rear leg ({}): click where the two legs MEET', PURPLE)
             title = title.format(side, self.leg)
         elif self.crease is None:
-            title, color = '{} rear leg ({}): drag along the CREASE, across the leg'.format(side, self.leg), (40, 150, 40)
+            title, color = '{} rear leg ({}): trace the CREASE, across the whole leg'.format(side, self.leg), (40, 150, 40)
         else:
             title, color = '{} rear leg ({}): drag along the leg to where the claws start'.format(side, self.leg), (0, 110, 220)
         when = 'just before this leg lifts off'
@@ -790,17 +812,18 @@ class LegMarker:
         y -= int(self.viewer.banner_height * self.viewer.ui)
         if event == cv2.EVENT_LBUTTONDOWN and y >= 0:
             self.message = ''
-            self.drag, self.line = [(x, y), (x, y)], None
+            self.drag, self.line = [(x, y)], None
         elif event == cv2.EVENT_MOUSEMOVE and self.drag:
-            self.drag[1] = (x, max(y, 0))
+            self.drag.append((x, max(y, 0)))
         elif event == cv2.EVENT_LBUTTONUP and self.drag:
-            start, end, self.drag = self.drag[0], (x, max(y, 0)), None
+            path, self.drag = self.drag + [(x, max(y, 0))], None
+            start, end = path[0], path[-1]
             moved = np.hypot(end[0] - start[0], end[1] - start[1]) / self.viewer.ui
             if self.crease is None and (self.together or self.gap is not None):
-                ends = [np.array(self.viewer.toMovie(*p)) for p in (start, end)]
-                self.crease = ends if moved >= MIN_CREASE else ()
+                points = [np.array(self.viewer.toMovie(*p)) for p in ([start, end] if self.together else path)]
+                self.crease = points if moved >= MIN_CREASE else ()
                 if self.together:                            # the crease starts where the legs meet
-                    self.gap = ends[0]
+                    self.gap = points[0]
             elif self.gap is None:
                 self.gap = np.array(self.viewer.toMovie(*start))
             elif moved >= 4:
