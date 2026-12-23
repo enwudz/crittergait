@@ -21,6 +21,9 @@ Combine the data from every clip in this folder into one excel file,
     leg_summaries    one row per individual: the mean of its clips' leg measures, with flags
                      (a clip far from the animal's other clips, or an animal far from the
                      others, scaled to body length; see legMeasure.combineMeasures)
+    leg4_length      one row per clip: length of the rear legs at full stretch, without claws
+                     (leg4Length.py: beyond the trunk, and beyond the gap between the legs)
+    leg4_summaries   one row per individual: the mean of its clips for each leg, then of the two legs
 
 It also saves one picture of each individual that has none yet, in critter_portraits/
 (critterPortraits.py): the animal stretched out, in focus, straight, on a clean background,
@@ -463,13 +466,26 @@ def main(saveExcel=True, portraits=True):
     except Exception as problem:  # never lose the rest of the combined file because of this
         print('(no leg measures: ' + str(problem) + ')')
 
+    # length of the rear legs (leg4Length.py)
+    leg4_length, leg4_summaries = pd.DataFrame(), pd.DataFrame()
+    try:
+        import leg4Length
+        leg4_length, leg4_summaries = leg4Length.combineLengths(leg_clips)
+        if len(leg4_summaries):
+            print('\nLeg 4 length: {} clips, {} individuals'.format(len(leg4_length), len(leg4_summaries)))
+            for _, row in leg4_summaries[leg4_summaries['check'] != ''].iterrows():
+                print('  check ' + str(row['individual']) + ': ' + row['check'])
+    except Exception as problem:  # never lose the rest of the combined file because of this
+        print('(no leg 4 lengths: ' + str(problem) + ')')
+
     if saveExcel:
         out_file = os.path.basename(os.getcwd()) + '_combined.xlsx'
         with gaitFunctions.excelWriter(out_file, engine='openpyxl') as writer:
             for sheet, df in [('path_summaries', path_summaries), ('step_timing', step_timing),
                               ('step_summaries', step_summaries), ('gait_summaries', gait_summaries),
                               ('gait_speeds', gait_speeds), ('coordination', coordination),
-                              ('leg_measures', leg_measures), ('leg_summaries', leg_summaries)]:
+                              ('leg_measures', leg_measures), ('leg_summaries', leg_summaries),
+                              ('leg4_length', leg4_length), ('leg4_summaries', leg4_summaries)]:
                 if len(df):
                     df.to_excel(writer, index=False, sheet_name=sheet)
         print('\nCombined ' + str(len(clips)) + ' clips (' + str(len(path_summaries)) + ' individuals) into ' + out_file)
