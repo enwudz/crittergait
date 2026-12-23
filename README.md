@@ -74,7 +74,7 @@ The menu is in three sections. For each step it shows how many clips (or bouts) 
      a  autoStepper    track the chosen bouts automatically, then k
      k  stepChecker    quick check of automatic steps, then approve
      9  frameStepper   record leg up/down times in the chosen bouts
-     m  leg4Length     leg 4 length at full stretch, without claws
+     m  leg4Length     mark leg 4 at full stretch: crease, then tip
     10  analyzeSteps   step timing and gait styles
 
      g  plotClip       look at the steps: steps, coordination, gaits

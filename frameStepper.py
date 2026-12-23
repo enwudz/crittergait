@@ -57,7 +57,8 @@ Saved in the clip's excel file, sheet steptracking_<bout start>-<bout end>:
 one row per leg and state (e.g. L1_down, L1_up), times in seconds.
 
 When all legs of the clip are tracked and its rear legs have not been measured yet,
-leg4Length.py starts right away (automatic for some taxa; by hand for others, where k skips it for now;
+leg4Length.py starts right away (by hand, k skips it for now; automatic for H. exemplaris and
+Ramazzottius, where trackBatch step m then offers one clip per animal to mark by hand;
 MEASURE_LEGS = False turns this off).
 """
 
@@ -1033,9 +1034,10 @@ def main(movie_file, resize=100, bout=None):
     if not todo and MEASURE_LEGS:
         try:
             import leg4Length
-            if not leg4Length.measured(excel_file):
+            automatic = leg4Length.isAutomatic(movie_file)   # these are marked in one clip per animal: trackBatch step m
+            if not leg4Length.measured(excel_file, automatic):
                 print('\nNo leg 4 length for this clip yet: starting leg4Length')
-                leg4Length.measureClips([movie_file])
+                leg4Length.measureClips([movie_file], 'auto' if automatic else 'hand')
         except Exception as problem:  # the step tracking is saved already
             print('(leg4Length did not run: ' + str(problem) + ')')
 

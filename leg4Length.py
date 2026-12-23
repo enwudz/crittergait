@@ -2,17 +2,20 @@
 # -*- coding: utf-8 -*-
 """
 Leg 4 length: the length of each rear (4th pair) leg at full stretch, without its claws.
-One measurement per clip, saved in the clip's excel file (sheet leg4_length); combineClips
-averages the clips of each animal.
+Marked by hand the same way in every taxon, so that taxa can be compared (sheet leg4_length in the
+clip's excel file). H. exemplaris and Ramazzottius also have automatic lengths, a different kind of
+length, in their own sheet (leg4_length_auto). combineClips averages the clips of each animal.
 
 usage (in the folder with the clips; trackBatch step m does the same):
-    python leg4Length.py                 every clip here with step tracking and no leg4_length yet
-    python leg4Length.py clip.mp4 ...    these clips (measured again if they were done before)
-    options:  auto    measure automatically, whatever the taxon
-              hand    mark the legs by hand, whatever the taxon
+    python leg4Length.py                 mark the clips here that still need it (see below)
+    python leg4Length.py clip.mp4 ...    mark these clips (again if they were done before)
+    python leg4Length.py auto            automatic lengths, for the clips here that have none yet
+    python leg4Length.py auto clip.mp4   automatic lengths for these clips, whatever the taxon
 
-Without an option: automatic for the taxa it was tested on (AUTO_TAXA: H. exemplaris and
-Ramazzottius; found in the folder name, clip name or species), by hand for all others.
+Which clips still need marking: every clip with step tracking, but only one clip per animal in
+AUTO_TAXA (H. exemplaris and Ramazzottius; found in the folder name, clip name or species). That is
+the clip with the most rear-leg steps, among those of about 22 frames per second. Once any clip of
+an animal is marked, the animal is done.
 
 What is measured (December 2026):
     when    just before the leg lifts off, when it is stretched out the most. Each leg is measured
@@ -26,7 +29,7 @@ What is measured (December 2026):
       beyond the gap     level with the end of the gap between the two rear legs, measured along the
                          leg. Only automatic
       beyond the crease  the middle of the crease between the leg and the body. Only by hand
-    Compare taxa only with the same kind of length (python leg4Length.py hand *.mp4 marks any taxon by hand).
+    Compare taxa only with the same kind of length: beyond the crease.
 
 Automatic: the median over all the steps of each leg in the tracked bouts (3 frames before each
 lift-off). Needs clips of about 22 frames per second. A bout in which the body bends too much is
@@ -49,11 +52,12 @@ stretched. There you mark the left and then the right leg in the same picture, f
 (n = another hop, for both legs). In a clip with fewer hops, the steps with the smallest time between
 the two lift-offs come next; the window says so.
 
-Saved in leg4_length: the length of each leg and their mean, in pixels, um and body lengths
+Saved in leg4_length (by hand) or leg4_length_auto: the length of each leg and their mean, in pixels, um and body lengths
 (body length = the manual length if there is one, else the tracked length), how it was measured,
 and anything to check. The measured steps are listed next to it. A picture for checking is saved
-as leg_measures/<clip>_leg4_length.jpg. Measuring a clip again first copies the old sheet to
-leg_measures/<clip>_leg4_length_before_<date>.csv.
+as leg_measures/<clip>_leg4_length.jpg (or _leg4_length_auto.jpg). Measuring a clip again first copies
+the old sheet to leg_measures/<clip>_leg4_length_before_<date>.csv. Automatic lengths that an older
+version saved in leg4_length are moved to leg4_length_auto when the clip is marked.
 
 legMeasure.py is still there for how far apart the legs are and the angle between them.
 """
@@ -70,9 +74,10 @@ from scipy.ndimage import gaussian_filter1d
 
 import gaitFunctions
 
-SHEET = 'leg4_length'
+SHEET = 'leg4_length'            # marked by hand
+AUTO_SHEET = 'leg4_length_auto'  # automatic
 FOLDER = 'leg_measures'
-AUTO_TAXA = ['exemplaris', 'ramazzottius']   # the automatic measurement was tested on these
+AUTO_TAXA = ['exemplaris', 'ramazzottius']   # the automatic measurement was tested on these. By hand: one clip per animal
 AUTO_FPS = (20, 24)         # frames per second it was tested at
 HAND_STEPS = 3              # steps of each leg to mark by hand
 MIN_CREASE = 12             # by hand: a shorter trace (screen pixels) is not a crease
@@ -449,7 +454,7 @@ def measureAuto(movie):
                     tiles.append((leg, bout, j, tips[s, j], axes[s, j], lengths[n]))
         if not steps:       # saved without lengths, so that it is not tried again every time
             problems.append('no step could be measured')
-        save(movie, excel, info, steps, 'automatic', problems)
+        save(movie, excel, info, steps, 'automatic', problems, AUTO_SHEET)
         picture(movie, tiles)
         return 'save', '; '.join(problems)
     except Exception as problem:
@@ -471,7 +476,7 @@ def oneStep(bout, leg, j, tip, axis, length, beyond):
 
 
 def picture(movie, tiles, each=4):
-    ''' leg_measures/<clip>_leg4_length.jpg: up to 4 steps of each leg, with the measured line '''
+    ''' leg_measures/<clip>_leg4_length_auto.jpg: up to 4 steps of each leg, with the measured line '''
     rows = []
     for leg in ('L4', 'R4'):
         mine = [t for t in tiles if t[0] == leg]
@@ -487,27 +492,44 @@ def picture(movie, tiles, each=4):
             cv2.putText(im, '{} frame {}'.format(leg, bout.first + j + 1), (170, 26), cv2.FONT_HERSHEY_SIMPLEX, .55, (0, 0, 0), 1, cv2.LINE_AA)
             row.append(im)
         rows.append(row)
-    savePicture(movie, rows)
+    savePicture(movie, rows, AUTO_SHEET)
 
 
-def savePicture(movie, rows):
+def pictureName(movie, sheet):
+    return os.path.join(os.path.dirname(movie), FOLDER, gaitFunctions.fileStem(os.path.basename(movie)) + '_' + sheet + '.jpg')
+
+
+def savePicture(movie, rows, sheet=SHEET):
     ''' rows: a list of pictures of the same size for each leg '''
     rows = [row for row in rows if row]
     if not rows:
         return
     widest = max(len(row) for row in rows)
-    folder = os.path.join(os.path.dirname(movie), FOLDER)
-    os.makedirs(folder, exist_ok=True)
-    cv2.imwrite(os.path.join(folder, gaitFunctions.fileStem(os.path.basename(movie)) + '_leg4_length.jpg'),
+    os.makedirs(os.path.join(os.path.dirname(movie), FOLDER), exist_ok=True)
+    cv2.imwrite(pictureName(movie, sheet),
                 np.vstack([np.hstack(row + [np.full_like(row[0], 255)] * (widest - len(row))) for row in rows]),
                 [cv2.IMWRITE_JPEG_QUALITY, 85])
 
 
 #### saving and reading ########################################################
 
-def measured(excel):
+def isAutoTable(df):
+    ''' True if these are automatic lengths (older versions saved them in leg4_length too) '''
+    return df is not None and 'measure' in df and 'automatic' in df.loc[df['measure'] == 'method', 'value'].values
+
+
+def readLengths(excel):
+    ''' (lengths marked by hand, automatic lengths): two tables, None if not there '''
+    hand, auto = gaitFunctions.readSheet(excel, SHEET), gaitFunctions.readSheet(excel, AUTO_SHEET)
+    if isAutoTable(hand):
+        return None, hand if auto is None else auto
+    return hand, auto
+
+
+def measured(excel, automatic=False):
+    ''' True if this clip was marked by hand (or: has automatic lengths) '''
     try:
-        return SHEET in pd.ExcelFile(excel).sheet_names
+        return readLengths(excel)[1 if automatic else 0] is not None
     except Exception:
         return False
 
@@ -527,8 +549,8 @@ def sideCheck(left, right, kind):
     return ['L4 and R4 differ by {:.0f}% ({})'.format(100 * difference, kind)] if difference > SIDE_DIFFERENCE else []
 
 
-def save(movie, excel, info, steps, method, problems=()):
-    ''' the measured steps -> sheet leg4_length (the length of a leg = the median over its steps) '''
+def save(movie, excel, info, steps, method, problems=(), sheet=SHEET):
+    ''' the measured steps -> sheet leg4_length or leg4_length_auto (the length of a leg = the median over its steps) '''
     columns = ['leg', 'bout', 'frame'] + [kind + ' (pixels)' for kind in KINDS] + ['base x', 'base y', 'tip x', 'tip y']
     columns += [c for c in CREASE_ENDS if any(c in step for step in steps)]
     table = pd.DataFrame(steps, columns=columns).sort_values(['leg', 'frame']).reset_index(drop=True)
@@ -547,45 +569,62 @@ def save(movie, excel, info, steps, method, problems=()):
              ('body length (pixels)', info['length']), ('body length from', info['length_from']),
              ('scale (pixels per mm)', info['scale']), ('measured on', pd.Timestamp.now().strftime('%Y-%m-%d'))]
     df = pd.concat([pd.DataFrame(rows, columns=['measure', 'value']), pd.DataFrame({' ': []}), table], axis=1)
-    if measured(excel):                                      # keep the old measurement
+    old = dict(zip((SHEET, AUTO_SHEET), readLengths(excel)))
+    if old[sheet] is not None:                               # keep the old measurement
         folder = os.path.join(os.path.dirname(movie), FOLDER)
         os.makedirs(folder, exist_ok=True)
         stem = gaitFunctions.fileStem(os.path.basename(movie))
-        pd.read_excel(excel, sheet_name=SHEET).to_csv(os.path.join(folder, '{}_{}_before_{}.csv'.format(
-            stem, SHEET, pd.Timestamp.now().strftime('%Y%m%d_%H%M%S'))), index=False)
+        old[sheet].to_csv(os.path.join(folder, '{}_{}_before_{}.csv'.format(
+            stem, sheet, pd.Timestamp.now().strftime('%Y%m%d_%H%M%S'))), index=False)
+    moved = old[AUTO_SHEET] is not None and isAutoTable(gaitFunctions.readSheet(excel, SHEET))
     with gaitFunctions.excelWriter(excel, engine='openpyxl', mode='a', if_sheet_exists='replace') as writer:
-        df.to_excel(writer, index=False, sheet_name=SHEET)
+        if moved:                                            # automatic lengths of an older version, in leg4_length
+            if AUTO_SHEET in writer.book.sheetnames:
+                del writer.book[SHEET]
+            else:
+                writer.book[SHEET].title = AUTO_SHEET
+        df.to_excel(writer, index=False, sheet_name=sheet)
+    if moved and os.path.exists(pictureName(movie, SHEET)):
+        os.replace(pictureName(movie, SHEET), pictureName(movie, AUTO_SHEET))
     return df
 
 
 def combineLengths(clips):
     '''
     for combineClips. clips: [(clip name, individual id, excel file)]. Returns one row per clip and one
-    row per individual: each leg's mean over the clips, and the mean of the two legs
+    row per individual: each leg's mean over the clips, and the mean of the two legs. Lengths marked by
+    hand (beyond crease) and automatic lengths (beyond trunk, beyond gap) are in their own columns
     '''
-    lengths = [lengthName(leg, kind, unit) for kind in KINDS for unit in UNITS[:2] for leg in ('L4', 'R4', 'mean')]
+    lengths = [lengthName(leg, kind, unit) for kind in reversed(KINDS) for unit in UNITS[:2] for leg in ('L4', 'R4', 'mean')]
+    steps = [leg + ' steps ' + how for how in ('by hand', 'automatic') for leg in ('L4', 'R4')]
     rows = []
     for clip, uid, excel in clips:
-        df = gaitFunctions.readSheet(excel, SHEET)
-        if df is None or 'measure' not in df:
-            continue
-        values = {m: v for m, v in zip(df['measure'], df['value']) if isinstance(m, str)}
-        row = {'clip': clip, 'individual': uid}
-        row.update({c: pd.to_numeric(values.get(c), errors='coerce') for c in lengths + ['L4 steps', 'R4 steps']})
-        row.update({c: values.get(c) if isinstance(values.get(c), str) else '' for c in ('method', 'check')})
-        rows.append(row)
+        row, methods, checks = {'clip': clip, 'individual': uid}, [], []
+        for how, df in zip(('by hand', 'automatic'), readLengths(excel)):
+            if df is None or 'measure' not in df:
+                continue
+            values = {m: v for m, v in zip(df['measure'], df['value']) if isinstance(m, str)}
+            found = {c: pd.to_numeric(values[c], errors='coerce') for c in lengths if c in values}
+            row.update({c: v for c, v in found.items() if np.isfinite(v)})
+            row.update({leg + ' steps ' + how: pd.to_numeric(values.get(leg + ' steps'), errors='coerce') for leg in ('L4', 'R4')})
+            methods.append(str(values.get('method')))
+            if isinstance(values.get('check'), str) and values['check']:
+                checks.append(how + ': ' + values['check'])
+        if methods:
+            rows.append({**row, 'method': ' + '.join(methods), 'check': '; '.join(checks)})
     if not rows:
         return pd.DataFrame(), pd.DataFrame()
-    per_clip = pd.DataFrame(rows)
+    per_clip = pd.DataFrame(rows, columns=['clip', 'individual'] + lengths + steps + ['method', 'check'])
     groups = per_clip.groupby('individual')
     per_animal = groups[lengths].mean()
     for kind in KINDS:
         for unit in UNITS[:2]:
             left, right, mean = [lengthName(leg, kind, unit) for leg in ('L4', 'R4', 'mean')]
             per_animal[mean] = (per_animal[left] + per_animal[right]) / 2
-    per_animal['clips measured'] = groups[lengths].count().max(axis=1)      # clips with a length
-    per_animal[['L4 steps', 'R4 steps']] = groups[['L4 steps', 'R4 steps']].sum()
-    per_animal['method'] = groups['method'].agg(lambda m: ' + '.join(sorted(set(m))))
+    for how in ('by hand', 'automatic'):
+        legs = [leg + ' steps ' + how for leg in ('L4', 'R4')]
+        per_animal['clips ' + how] = (per_clip[legs].fillna(0).sum(axis=1) > 0).groupby(per_clip['individual']).sum()
+        per_animal[legs] = groups[legs].sum()
     checks = []
     for _, row in per_animal.iterrows():
         found = []
@@ -595,7 +634,7 @@ def combineLengths(clips):
             found.append('not measured on both sides')
         checks.append('; '.join(found))
     per_animal['check'] = checks
-    return per_clip, per_animal.reset_index()
+    return per_clip.dropna(axis=1, how='all'), per_animal.dropna(axis=1, how='all').reset_index()
 
 
 #### by hand ###################################################################
@@ -837,6 +876,8 @@ def measureHand(movie):
 def isTaxon(movie, taxa):
     ''' True if one of taxa is in the folder name, the clip name or the species of this clip '''
     names = [os.path.basename(os.path.dirname(os.path.abspath(movie))), os.path.basename(movie)]
+    if any(taxon in name.lower() for taxon in taxa for name in names):
+        return True
     try:
         info = gaitFunctions.loadIdentityInfo(movie, os.path.splitext(movie)[0] + '.xlsx') or {}
         names.append(str(info.get('species', '')))
@@ -850,17 +891,64 @@ def isAutomatic(movie):
     return isTaxon(movie, AUTO_TAXA)
 
 
-def measureClips(movies, how=None, jobs=4):
-    ''' how: 'auto', 'hand' or None (depends on the taxon). Returns {movie: (result, message)} '''
-    automatic = [m for m in movies if how == 'auto' or (how is None and isAutomatic(m))]
-    by_hand = [m for m in movies if m not in automatic]
+_rear_steps = {}        # excel file: (when it changed, fewest steps of the two rear legs, all their steps, frames per second)
+
+def rearSteps(movie):
+    ''' (steps of the rear leg with the fewest, steps of both, frames per second), re-read only when the excel file changes '''
+    excel = os.path.splitext(movie)[0] + '.xlsx'
+    changed = os.path.getmtime(excel)
+    if _rear_steps.get(excel, (None,))[0] != changed:
+        try:
+            info = readClip(movie, excel)
+            n = [sum(len(ups[leg]) for ups in info['bouts'].values()) for leg in ('L4', 'R4')]
+            _rear_steps[excel] = (changed, min(n), sum(n), info['fps'])
+        except Exception:      # no path or no rear-leg steps
+            _rear_steps[excel] = (changed, 0, 0, 0)
+    return _rear_steps[excel][1:]
+
+
+def goodRate(movie):
+    return AUTO_FPS[0] <= rearSteps(movie)[2] <= AUTO_FPS[1]
+
+
+def toMark(movies, marked=None):
+    '''
+    the clips that still need marking by hand: each clip, but one clip per animal in AUTO_TAXA (the one
+    with the most steps of both rear legs). marked: the clips marked already, if known
+    '''
+    from analyzeTrack import individualID
+    if marked is None:
+        marked = [m for m in movies if measured(os.path.splitext(m)[0] + '.xlsx')]
+    one = [m for m in movies if isAutomatic(m)]
+    done = {individualID(m) for m in one if m in marked}
+    best = {}
+    for m in one:
+        animal = individualID(m)
+        if animal not in done and goodRate(m) and (animal not in best or rearSteps(m)[:2] > rearSteps(best[animal])[:2]):
+            best[animal] = m
+    return [m for m in movies if (m in best.values() if m in one else m not in marked)]
+
+
+def toMeasure(movies, done=None):
+    '''
+    the clips that still need automatic lengths: of AUTO_TAXA, at about 22 frames per second.
+    done: the clips that have them, if known
+    '''
+    if done is None:
+        done = [m for m in movies if measured(os.path.splitext(m)[0] + '.xlsx', automatic=True)]
+    return [m for m in movies if m not in done and isAutomatic(m) and goodRate(m)]
+
+
+def measureClips(movies, how='hand', jobs=4):
+    ''' how: 'hand' or 'auto'. Returns {movie: (result, message)} '''
+    automatic, by_hand = (movies, []) if how == 'auto' else ([], movies)
     results = {}
 
     def report(movie, result):
         results[movie] = result
         text = {'save': 'measured', 'skip': 'skipped', 'quit': 'stopped', 'no data': 'not measured'}[result[0]]
         if result[0] == 'save':
-            df = gaitFunctions.readSheet(os.path.splitext(movie)[0] + '.xlsx', SHEET)
+            df = gaitFunctions.readSheet(os.path.splitext(movie)[0] + '.xlsx', AUTO_SHEET if how == 'auto' else SHEET)
             v = dict(zip(df['measure'], df['value']))
             kinds = [k for k in ('beyond trunk', 'beyond crease', 'beyond gap') if any(
                 np.isfinite(float(v.get(lengthName(leg, k, 'um'), np.nan))) for leg in ('L4', 'R4'))]
@@ -897,12 +985,12 @@ def _auto(movie):
 
 
 def main(args):
-    how = next((a for a in args if a in ('auto', 'hand')), None)
+    how = 'auto' if 'auto' in args else 'hand'
     movies = [a for a in args if a not in ('auto', 'hand')]
     if not movies:
         from legMeasure import clipsWithSteps
-        movies = [m for m in clipsWithSteps() if not measured(os.path.splitext(m)[0] + '.xlsx')]
-        print('{} clips with step tracking and no leg 4 length yet'.format(len(movies)))
+        movies = (toMeasure if how == 'auto' else toMark)(clipsWithSteps())
+        print('{} clip{} to {}'.format(len(movies), '' if len(movies) == 1 else 's', 'measure' if how == 'auto' else 'mark'))
     results = measureClips(movies, how)
     print('\n{} of {} clips done'.format(sum(r[0] == 'save' for r in results.values()), len(movies)))
 
