@@ -438,6 +438,9 @@ def chooseFiles(step, one_only=False):
             flagged = [i for i in todo if clipStatus(files[i])['flagged']]
             options = (['f = the ' + str(len(flagged)) + ' flagged (bad autoTracker track)'] if flagged else []) + \
                       ['n = the ' + str(len(todo)) + ' flagged or not tracked']
+        repeat = script == 'leg4Length.py' and len(repeatTrial()) > 0
+        if repeat:
+            options += ['r = repeat trial, round 2']
         options += ['a = all', '3 = one', '2-5 = range', '5- = from 5 on', '1,3,7 = list', 'Enter = back']
         prompt = '\n' + ',  '.join(options) + '\nWhich files? '
     while True:
@@ -449,6 +452,10 @@ def chooseFiles(step, one_only=False):
             return []
         if entry == 'n' and done_key is not None:
             return [files[i] for i in todo]
+        if entry == 'r' and not one_only and repeat:
+            import leg4Repeat
+            runOne('leg4Repeat', leg4Repeat.main, repeatTrial())
+            return []
         if entry == 'f' and script == 'clickerTracker.py':
             return [files[i] for i in todo if clipStatus(files[i])['flagged']]
         indices = parseSelection(entry, len(files))
@@ -456,6 +463,11 @@ def chooseFiles(step, one_only=False):
             print('==> "' + entry + '" is not a valid choice, try again')
             continue
         return [files[i] for i in indices]
+
+def repeatTrial():
+    ''' the clips here that are marked twice, to see how closely two rounds of marking agree (leg4Repeat) '''
+    import leg4Repeat
+    return leg4Repeat.clipsHere()
 
 def parseSelection(entry, n):
     ''' a / 3 / 2-5 / 5- / 1,3,7  ->  list of 0-based indices, or None if not valid '''
