@@ -24,7 +24,8 @@ The menu has three sections:
         saves the plan in step_tracking_plan.csv; 9 (frameStepper) works through it.
         Or a (autoStepper) tracks them automatically, and k (stepChecker) is a quick check of the
         marks it was unsure about: only then are the steps used
-        m (legMeasure) measures the rear legs of the clips that have steps but no leg measures yet
+        m (leg4Length) measures the rear legs, at full stretch, in the clips that have steps but no
+        leg 4 length yet: automatically for H. exemplaris and Ramazzottius, by hand for other taxa
         (frameStepper starts this by itself after a clip; stepChecker does not)
 For each step it shows how many clips (or bouts) still need it, and it suggests
 the next step. Choosing clips:  n = every clip that still needs this step,
@@ -137,7 +138,7 @@ def excelStatus(movie_file):
                     status['warning'] = str(row[1]).strip()
         status['step_sheets'] = [s for s in sheets if s.startswith('steptracking')]
         status['steps_analyzed'] = 'step_timing' in sheets
-        status['legs_measured'] = 'leg_measures' in sheets
+        status['legs_measured'] = 'leg4_length' in sheets
         status['track_ok'] = status['tracked'] and not status['flagged']
         wb.close()
     except Exception:
@@ -200,7 +201,7 @@ STEPS = [
     ('a', 'autoStepper.py', 'autoStepper', 'track the chosen bouts automatically, then k', STEPPING, clips, 'steps', 'analyzed'),
     ('k', 'stepChecker.py', 'stepChecker', 'quick check of automatic steps, then approve', STEPPING, clips, 'steps', 'analyzed'),
     ('9', 'frameStepper.py', 'frameStepper', 'record leg up/down times in the chosen bouts', STEPPING, clips, 'steps', 'analyzed'),
-    ('m', 'legMeasure.py', 'legMeasure', 'measure the rear legs (length, spacing, angle)', STEPPING, clipsWithSteps, 'legs_measured', 'steps'),
+    ('m', 'leg4Length.py', 'leg4Length', 'leg 4 length at full stretch, without claws', STEPPING, clipsWithSteps, 'legs_measured', 'steps'),
     ('10', 'analyzeSteps.py', 'analyzeSteps', 'step timing and gait styles', STEPPING, clips, 'steps_analyzed', 'steps'),
     ('g', 'plotClip.py', 'plotClip', 'look at the steps: steps, coordination, gaits', STEPPING, clips, None, 'steps_analyzed'),
 ]
@@ -310,7 +311,7 @@ def main():
 
 # steps to suggest next, in pipeline order (optional steps are left out)
 MAIN_PATH = ['clipMarker.py', 'splitMovie.py', 'autoTracker.py', 'clickerTracker.py', 'cruiseSummaries.py',
-             'stepChecker.py', 'frameStepper.py', 'analyzeSteps.py', 'legMeasure.py']
+             'stepChecker.py', 'frameStepper.py', 'analyzeSteps.py', 'leg4Length.py']
 
 MENU_WIDTH = 86
 
@@ -509,8 +510,8 @@ def runStep(step):
     if len(selected) == 0:
         return
 
-    if script == 'legMeasure.py':  # q there stops the batch, k skips a clip
-        runLegMeasures(selected)
+    if script == 'leg4Length.py':  # by hand: q there stops the batch, k skips a clip
+        runLegLengths(selected)
         return
 
     # questions for the whole batch, asked before it starts
@@ -718,43 +719,26 @@ def runStepChecks():
         if runOne('stepChecker', stepChecker.main, waiting) == 'stopped':
             return
 
-def runLegMeasures(files):
-    ''' legMeasure on these clips, one after another, until they are done or you quit (q) '''
-    import legMeasure
+def runLegLengths(files):
+    ''' leg4Length on these clips: automatic for the taxa it was tested on, by hand (one leg at a time) for others '''
+    import leg4Length
     again = [f for f in files if clipStatus(f)['legs_measured']]
     if again and not askYesNo('\n' + str(len(again)) + ' of these clips already ' + ('has' if len(again) == 1 else 'have') +
-                              ' leg measures. Measure them again (the old ones are kept in leg_measures/)?', default=False):
+                              ' a leg 4 length. Measure them again (the old ones are kept in leg_measures/)?', default=False):
         files = [f for f in files if f not in again]
-        again = []
     if not files:
         return
-    print('\nFor each frame: drag along the left rear leg (L4), then the right one (R4), from the body to the tip,')
-    print('click the rear end of the body, then Return. k = skip this clip, q = stop (carry on later with m, then n).')
-    counts = {'save': 0, 'skip': 0, 'no data': 0}
-    problems = []
-    for i, f in enumerate(files):
-        print('\n' + '=' * 70 + '\nlegMeasure: ' + f + '   (' + str(i + 1) + ' of ' + str(len(files)) + ')\n' + '=' * 70)
-        results = []
-        def run(movie_file):
-            if not movieReadable(movie_file):
-                raise ValueError('cannot read this movie file (damaged, or not a video?)')
-            # measuring again: the usual number of frames, with the old measures set aside first
-            frames = legMeasure.framesWanted(os.path.splitext(movie_file)[0] + '.xlsx')[0] if movie_file in again else None
-            results.append(legMeasure.measureClip(movie_file, frames=frames))
-        outcome = runOne('legMeasure', run, f)
-        if outcome == 'stopped' or results == ['quit']:
-            break
-        if outcome == 'ok' and results:
-            counts[results[0]] += 1
-        else:
-            problems.append((f, outcome))
+    results = {}
+    outcome = runOne('leg4Length', lambda movies: results.update(leg4Length.measureClips(movies)), files)
     print('\n' + '-' * 70)
-    print('legMeasure: ' + str(counts['save']) + ' measured, ' + str(counts['skip']) + ' skipped' +
-          (', ' + str(counts['no data']) + ' without the data it needs' if counts['no data'] else ''))
-    for f, problem in problems:
-        print('   problem: ' + f + '  ->  ' + problem)
+    if outcome not in ['ok', 'stopped']:
+        print('problem: ' + outcome)
+    print('leg4Length: ' + str(sum(r[0] == 'save' for r in results.values())) + ' of ' + str(len(files)) + ' done')
+    for f, (result, message) in results.items():
+        if result == 'no data':
+            print('   not measured: ' + f + '  ->  ' + message)
     left = sum(not clipStatus(f)['legs_measured'] for f in clipsWithSteps())
-    print(str(left) + (' clip' if left == 1 else ' clips') + ' with steps still without leg measures')
+    print(str(left) + (' clip' if left == 1 else ' clips') + ' with steps still without a leg 4 length')
     print('-' * 70)
 
 def runPlan(step):
