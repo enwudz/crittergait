@@ -35,7 +35,8 @@ Automatic: the median over all the steps of each leg in the tracked bouts (3 fra
 lift-off). Needs clips of about 22 frames per second. A bout in which the body bends too much is
 left out.
 
-By hand: up to 3 steps of the left leg, then of the right leg, one leg at a time. For each step:
+By hand: up to 3 steps of the left leg, then of the right leg, one leg at a time. An
+arrow at the left or right edge of the picture points at the leg to mark. For each step:
     1  trace the crease where the leg joins the body, from one edge of the leg to the other, with the
        button held down. It is often a curve that bends in towards the body. The red dot is the base:
        halfway along what you traced, so trace the whole width of the leg.
@@ -776,6 +777,22 @@ class LegMarker:
         else:
             self.nextStep()
 
+    def arrow(self, view, color):
+        ''' an arrow at the left or right edge, pointing at the leg to mark (on the screen only, not in the saved picture) '''
+        h, w = view.shape[:2]
+        ui = self.viewer.ui
+        edge, inward = (0, 1) if self.leg == 'L4' else (w - 1, -1)
+        shape = np.array([(15, -14), (75, -14), (75, -40), (130, 0), (75, 40), (75, 14), (15, 14)]) * ui     # from the edge inwards
+        points = np.int32(np.round(np.c_[edge + inward * shape[:, 0], .6 * h + shape[:, 1]]))
+        cv2.fillPoly(view, [points], color, cv2.LINE_AA)
+        cv2.polylines(view, [points], True, (255, 255, 255), max(1, int(2 * ui)), cv2.LINE_AA)
+        size, thick = 1.1 * ui, max(1, int(3 * ui))
+        text = 'LEFT' if self.leg == 'L4' else 'RIGHT'
+        (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, size, thick)
+        at = (int(15 * ui) if self.leg == 'L4' else int(w - 15 * ui - tw), int(.6 * h + 80 * ui))
+        cv2.putText(view, text, at, cv2.FONT_HERSHEY_SIMPLEX, size, (255, 255, 255), thick + max(2, int(4 * ui)), cv2.LINE_AA)
+        cv2.putText(view, text, at, cv2.FONT_HERSHEY_SIMPLEX, size, color, thick, cv2.LINE_AA)
+
     def draw(self):
         view, v = self.picture(), self.viewer
         banner = np.full((int(v.banner_height * v.ui), view.shape[1], 3), 255, np.uint8)
@@ -786,6 +803,7 @@ class LegMarker:
             title, color = '{} rear leg ({}): trace the CREASE, from edge to edge of the leg'.format(side, self.leg), (40, 150, 40)
         else:
             title, color = '{} rear leg ({}): click the TIP, where the claws start'.format(side, self.leg), (0, 110, 220)
+        self.arrow(view, color)
         when = 'just before this leg lifts off'
         if self.together:
             apart = self.apart.get(self.steps[self.leg][self.index][0], 0)
