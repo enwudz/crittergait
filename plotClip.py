@@ -61,10 +61,10 @@ class Clip:
         if not os.path.exists(self.excel_file):
             self.problem = 'No excel file yet: run autoTracker.py first'
             return
-        sheets = pd.ExcelFile(self.excel_file).sheet_names
+        sheets = gaitFunctions.excelFile(self.excel_file).sheet_names
 
         if 'pathtracking' in sheets:
-            self.tracked_df = pd.read_excel(self.excel_file, sheet_name='pathtracking')
+            self.tracked_df = gaitFunctions.readExcel(self.excel_file, sheet_name='pathtracking')
         if self.tracked_df is None or 'xcoords' not in self.tracked_df.columns:
             self.problem = 'No tracking data yet: run autoTracker.py'
             return
@@ -81,8 +81,8 @@ class Clip:
         self.coordinated_legs, self.special_legs = gaitFunctions.getLegLists(self.species, printreport=False)
 
         if 'step_timing' in sheets and 'gait_styles' in sheets:
-            self.step_df = pd.read_excel(self.excel_file, sheet_name='step_timing')
-            self.gait_df = pd.read_excel(self.excel_file, sheet_name='gait_styles')
+            self.step_df = gaitFunctions.readExcel(self.excel_file, sheet_name='step_timing')
+            self.gait_df = gaitFunctions.readExcel(self.excel_file, sheet_name='gait_styles')
             self.has_steps = True
 
     def unit(self):

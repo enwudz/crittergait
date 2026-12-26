@@ -183,7 +183,7 @@ def getFrame(movie_file, frame_index):
 
 def loadSheet(excel_file, sheet):
     try:
-        return pd.read_excel(excel_file, sheet_name=sheet)
+        return gaitFunctions.readExcel(excel_file, sheet_name=sheet)
     except Exception:
         return None
 
@@ -314,7 +314,7 @@ if __name__== "__main__":
         movie_file = gaitFunctions.selectFile(['mp4','mov'])
 
     if '.mov' not in movie_file.lower() and '.mp4' not in movie_file.lower():
-        exit('No movie file found')
+        sys.exit('No movie file found')
     print('... measuring the animal in ' + movie_file)
 
     frame_number = int(sys.argv[2]) if len(sys.argv) > 2 else -1

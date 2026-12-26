@@ -24,15 +24,22 @@ The menu has three sections:
         saves the plan in step_tracking_plan.csv; 9 (frameStepper) works through it.
         Or a (autoStepper) tracks them automatically, and k (stepChecker) is a quick check of the
         marks it was unsure about: only then are the steps used
+        10 (analyzeSteps) also does the clips whose step marks changed since they were analyzed
         m (leg4Length) is for the rear legs, at full stretch: you trace the crease and click the
         tip, in each clip with steps (one clip per animal for H. exemplaris and Ramazzottius).
         For those two it then offers to add the automatic lengths, which need no windows
+r runs everything that does not need you, one step after another: track new clips, analyze their paths, track
+the steps in the bouts of the plan, analyze steps. Then it lists what waits for you.
+
 For each step it shows how many clips (or bouts) still need it, and it suggests
-the next step. Choosing clips:  n = every clip that still needs this step,
+the next step. Choosing clips:  n = every clip that still needs this step (or is out of date),
 a = all, 3 = one clip, 2-5 = a range, 5- = from 5 to the end, 1,3,7 = a list.
 
 If one clip fails, the batch carries on with the others; a summary is shown
 at the end, and every run is recorded in trackBatch_log.txt
+
+What it reads from the Excel files is remembered on this computer (clipSummary.py), so the next launch
+only opens the files that changed.
 """
 
 import glob
@@ -43,9 +50,10 @@ import time
 import traceback
 from pathlib import Path
 
-import cruiseSummaries
-
 import contextlib
+
+import clipSummary
+import cruiseSummaries
 import gaitFunctions
 
 LOG_FILE = 'trackBatch_log.txt'
@@ -79,75 +87,30 @@ def inFolder(folder):
 
 #### what has been done for each clip #######################################
 
-_status_cache = {}
+NOT_DONE = {'excel': False, 'tracked': False, 'analyzed': False, 'measured': False, 'steps': False,
+            'steps_analyzed': False, 'steps_current': False, 'legs_measured': False, 'legs_auto': False,
+            'step_sheets': [], 'flagged': False, 'warning': '', 'track_ok': False}
 
 def clipStatus(movie_file):
     '''
-    What has been done for this clip, from the sheets in its excel file.
-    Reads only the sheet names (and two small pieces), so it is fast.
+    What has been done for this clip, from its excel file (clipSummary: read again only if it changed).
     'steps' counts only steptracking sheets of bouts that are not skipped in the
     step tracking plan: a clip whose tracked bouts are all skipped has no steps to analyze.
+    'steps_analyzed': there is a step analysis;  'steps_current': and the step marks have not changed since
     '''
-    status = dict(excelStatus(movie_file))
-    skipped = skippedSheets()
+    summary = clipSummary.get(movie_file)
+    if summary is None:
+        return dict(NOT_DONE, excel=os.path.exists(os.path.splitext(movie_file)[0] + '.xlsx'))
+    skipped = cruiseSummaries.skippedSheets()
     clip = os.path.basename(movie_file)
-    status['steps'] = any((clip, s) not in skipped for s in status.get('step_sheets', []))
-    return status
+    used = [s for s in summary['status']['step_sheets'] if (clip, s) not in skipped]
+    return dict(NOT_DONE, **dict(summary['status'], steps=len(used) > 0,
+                                 steps_current=len(used) > 0 and clipSummary.analysisIsCurrent(summary, used)))
 
-_skipped_cache = {}
-
-def skippedSheets():
-    ''' (clip, sheet) of skipped bouts in the step tracking plan, re-read only when the plan changes '''
-    plan = cruiseSummaries.PLAN_FILE
-    mtime = os.path.getmtime(plan) if os.path.exists(plan) else None
-    if _skipped_cache.get('mtime', 'none') != mtime:
-        _skipped_cache['mtime'] = mtime
-        _skipped_cache['sheets'] = cruiseSummaries.skippedSheets() if mtime is not None else set()
-    return _skipped_cache['sheets']
-
-def excelStatus(movie_file):
-    ''' what has been done for this clip, from its excel file only (cached until the file changes) '''
-    excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
-    status = {'excel': False, 'tracked': False, 'analyzed': False, 'measured': False,
-              'steps': False, 'steps_analyzed': False, 'legs_measured': False, 'legs_auto': False, 'step_sheets': [],
-              'flagged': False, 'warning': '', 'track_ok': False}
-    if not os.path.exists(excel_file):
-        return status
-    mtime = os.path.getmtime(excel_file)
-    if _status_cache.get(excel_file, (None,))[0] == mtime:
-        return _status_cache[excel_file][1]
-    status['excel'] = True
-    try:
-        import openpyxl
-        wb = openpyxl.load_workbook(excel_file, read_only=True)
-        sheets = wb.sheetnames
-        if 'pathtracking' in sheets:
-            header = next(wb['pathtracking'].iter_rows(min_row=1, max_row=1, values_only=True), ())
-            status['tracked'] = 'xcoords' in header
-        if 'path_stats' in sheets:
-            status['analyzed'] = True
-            for row in wb['path_stats'].iter_rows(values_only=True):
-                if row and row[0] == 'manual length (pixels)':
-                    try:
-                        status['measured'] = float(row[1]) > 0
-                    except (TypeError, ValueError):
-                        pass
-                if row and row[0] == 'tracking warning' and str(row[1] or '').strip() not in ['', 'nan']:
-                    # a bad track (analyzeTrack / gaitFunctions.trackProblems): track it again by clicking
-                    status['flagged'] = True
-                    status['warning'] = str(row[1]).strip()
-        status['step_sheets'] = [s for s in sheets if s.startswith('steptracking')]
-        status['steps_analyzed'] = 'step_timing' in sheets
-        status['legs_auto'] = 'leg4_length_auto' in sheets
-        if 'leg4_length' in sheets:  # marked by hand, or automatic lengths from an older version of leg4Length
-            automatic = any(row[:2] == ('method', 'automatic') for row in wb['leg4_length'].iter_rows(values_only=True))
-            status['legs_auto' if automatic else 'legs_measured'] = True
-        status['track_ok'] = status['tracked'] and not status['flagged']
-        wb.close()
-    except Exception:
-        pass  # unreadable excel file: show as not done
-    _status_cache[excel_file] = (mtime, status)
-    return status
+def outOfDate(movie_file):
+    ''' were the steps of this clip analyzed before its step marks (or its cruise bouts) changed? '''
+    status = clipStatus(movie_file)
+    return status['steps'] and status['steps_analyzed'] and not status['steps_current']
 
 #### the steps ###############################################################
 
@@ -205,7 +168,7 @@ STEPS = [
     ('k', 'stepChecker.py', 'stepChecker', 'quick check of automatic steps, then approve', STEPPING, clips, 'steps', 'analyzed'),
     ('9', 'frameStepper.py', 'frameStepper', 'record leg up/down times in the chosen bouts', STEPPING, clips, 'steps', 'analyzed'),
     ('m', 'leg4Length.py', 'leg4Length', 'mark leg 4 at full stretch: crease, then tip', STEPPING, clipsWithSteps, 'legs_measured', 'steps'),
-    ('10', 'analyzeSteps.py', 'analyzeSteps', 'step timing and gait styles', STEPPING, clips, 'steps_analyzed', 'steps'),
+    ('10', 'analyzeSteps.py', 'analyzeSteps', 'step timing and gait styles', STEPPING, clips, 'steps_current', 'steps'),
     ('g', 'plotClip.py', 'plotClip', 'look at the steps: steps, coordination, gaits', STEPPING, clips, None, 'steps_analyzed'),
 ]
 
@@ -309,6 +272,10 @@ def main():
             with inFolder(CLIPS_FOLDER):
                 printStatus()
             continue
+        if key == 'r':
+            with inFolder(CLIPS_FOLDER):
+                runUnattended()
+            continue
         step = stepByKey(key)
         if step is None:
             print('==> "' + key + '" is not on the menu')
@@ -364,11 +331,16 @@ def mainMenu():
             else:
                 done = sum(clipStatus(f)[done_key] for f in files)
                 note = (str(done) + ' of ' + str(len(files)) + ' done') if files else ''
+                if script == 'analyzeSteps.py':
+                    old = sum(outOfDate(f) for f in files)
+                    note += (', ' + str(old) + ' out of date') if old else ''
         if suggestion is None and script in MAIN_PATH and todo:
             suggestion = (key, label, todo)
         print('   ' + key.rjust(3) + '  ' + label.ljust(15) + description.ljust(47) + note)
+    clipSummary.save()
     print('\n' + '═' * MENU_WIDTH)
-    print('     s  status of every clip      q  quit')
+    print('     r  run everything that does not need you      s  status of every clip      q  quit')
+    printUnreadable()
     if suggestion:
         key, label, todo = suggestion
         what = {'choose bouts': 'plan step tracking for ' + str(todo) + (' animal' if todo == 1 else ' animals'),
@@ -383,6 +355,14 @@ def mainMenu():
     except (EOFError, KeyboardInterrupt):
         return 'q'
 
+def printUnreadable():
+    ''' excel files that could not be opened: their clips are shown as not done '''
+    if clipSummary.problems:
+        names = sorted(os.path.basename(f) for f in clipSummary.problems)
+        print('\n  ! ' + str(len(names)) + ' excel file' + (' cannot' if len(names) == 1 else 's cannot') +
+              ' be read now (OneDrive?), so the clip' + (' is' if len(names) == 1 else 's are') + ' shown as not done: ' +
+              ', '.join(names[:3]) + (' ...' if len(names) > 3 else ''))
+
 def printStatus():
     files = clips()
     if len(files) == 0:
@@ -395,8 +375,10 @@ def printStatus():
         mark = lambda k: ('✓' if s[k] else '·')
         tracked = '!' if s['flagged'] else mark('tracked')
         print('  ' + os.path.splitext(f)[0].ljust(width) + tracked.center(7) + '  ' + mark('analyzed').center(8) +
-              '  ' + mark('measured').center(8) + '  ' + mark('steps').center(5) + '  ' + mark('steps_analyzed').center(14) +
+              '  ' + mark('measured').center(8) + '  ' + mark('steps').center(5) + '  ' + ('old' if outOfDate(f) else mark('steps_analyzed')).center(14) +
               '  ' + ('a' if s['legs_auto'] and not s['legs_measured'] else mark('legs_measured')).center(13))
+    if any(outOfDate(f) for f in files):
+        print('\n  steps analyzed: old = the step marks changed since: analyze them again with 10')
     if any(clipStatus(f)['legs_auto'] for f in files):
         print('\n  legs measured: ✓ = marked by hand, a = automatic only')
     if any(clipStatus(f)['flagged'] for f in files):
@@ -424,6 +406,8 @@ def chooseFiles(step, one_only=False):
                 line += '   ! BAD TRACK: ' + s['warning'].replace('BAD TRACK: ', '').replace('. Track again with clickerTracker', '')
             elif s[done_key]:
                 line += '   ✓ done'
+            elif script == 'analyzeSteps.py' and outOfDate(f):
+                line += '   <- out of date: the step marks changed since it was analyzed'
             elif needs_key is not None and not s[needs_key]:
                 line += '   (needs ' + needs_key.replace('_', ' ') + ' first)'
             elif script == 'leg4Length.py':
@@ -433,7 +417,7 @@ def chooseFiles(step, one_only=False):
     if one_only:
         prompt = '\nWhich clip? (number, or Enter to go back): '
     else:
-        options = ['n = the ' + str(len(todo)) + ' not done yet'] if done_key is not None else []
+        options = ['n = the ' + str(len(todo)) + ' not done yet' + (' or out of date' if script == 'analyzeSteps.py' else '')] if done_key is not None else []
         if script == 'clickerTracker.py':
             flagged = [i for i in todo if clipStatus(files[i])['flagged']]
             options = (['f = the ' + str(len(flagged)) + ' flagged (bad autoTracker track)'] if flagged else []) + \
@@ -721,14 +705,50 @@ def runAutoSteps():
         len(rows), '' if len(rows) == 1 else 's', sum(row['duration'] for row in rows)))
     if not chosen:
         return
-    import autoStepper
-    model = autoStepper.loadModel()
-    bouts = {}
-    for animal in chosen:
-        for row in animals[animal]:
-            bouts.setdefault(row['clip'], []).append((row['start'], row['end'], row['sheet']))
-    runBatch('autoStepper', lambda f: autoStepper.trackClip(f, bouts[f], model), list(bouts))
+    if not trackSteps([row for animal in chosen for row in animals[animal]], ask=True):
+        return
     print('Next: k (stepChecker), a quick check of the marks it was unsure about. They are not used before that.')
+
+def trackSteps(rows, ask):
+    '''
+    autoStepper on these bouts (rows of the plan), several clips at once. Species without settings are left out:
+    ask = ask what they are first. Returns the results [(clip, outcome)]
+    '''
+    import autoStepper
+    bouts = {}
+    for row in rows:
+        bouts.setdefault(row['clip'], []).append((row['start'], row['end'], row['sheet']))
+    species = {f: (clipSummary.get(f) or {}).get('species', '') for f in bouts}
+    unknown = [f for f in bouts if autoStepper.rowOf(autoStepper.speciesName(f, species[f])) is None]
+    if unknown:
+        names = sorted(set(autoStepper.speciesName(f, species[f]) for f in unknown))
+        print('\n==> autoStepper has no settings for "' + '", "'.join(names) + '" (' + str(len(unknown)) + ' clips).')
+        print('    It has: ' + ', '.join(autoStepper.SPECIES) + '.')
+        print('    A new species first needs three hand-tracked animals, to test the tracker on (frameStepper, 9).')
+        # clips labelled only 'tardigrade' or 'unknown', in a folder that is not named after the species
+        unlabelled = [f for f in unknown if species[f].strip().lower() in autoStepper.NOT_A_SPECIES]
+        if ask and unlabelled and chooseSpecies(len(unlabelled)):
+            unknown = [f for f in unknown if autoStepper.rowOf(autoStepper.speciesName(f, species[f])) is None]
+    for f in unknown:
+        del bouts[f]
+    if unknown:
+        print('... ' + str(len(unknown)) + ' clips left out')
+        writeLog('autoStepper', str(len(unknown)) + ' clips', 'left out: no settings for their species')
+    return runParallel('autoStepper', autoStepper.trackClip, [(f, bouts[f]) for f in bouts]) if bouts else []
+
+def chooseSpecies(n):
+    ''' ask which species the clips without a species are, and save it for this folder. True if one was chosen '''
+    import autoStepper
+    names = list(autoStepper.SPECIES)
+    print('\nThe excel files of ' + str(n) + ' clips do not say which species they are. If they are ALL one of these, choose it:')
+    print('  ' + ',  '.join(str(i + 1) + ' = ' + name for i, name in enumerate(names)) + ',  Enter = none of these')
+    entry = input('Which species? ').strip()
+    if not entry.isdigit() or not 1 <= int(entry) <= len(names):
+        return False
+    with open(autoStepper.SPECIES_FILE, 'w') as f:
+        f.write(names[int(entry) - 1] + '\n')
+    print('... saved in ' + autoStepper.SPECIES_FILE + ' (delete that file to choose again)')
+    return True
 
 def runStepChecks():
     ''' stepChecker on the automatically tracked bouts, one animal at a time '''
@@ -881,6 +901,183 @@ def runBatch(label, run, files):
         if outcome == 'stopped':
             break
     printSummary(label, results, time.time() - start_time)
+    return results
+
+AT_ONCE = 3   # clips that autoStepper does at the same time
+
+def runParallel(label, function, jobs, at_once=AT_ONCE):
+    '''
+    function(*job) for each job, several at the same time, each in its own process; job[0] is the clip.
+    Each clip has its own excel file, so they never write in the same one. Returns [(clip, outcome)]
+    '''
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    start_time, results, waiting = time.time(), [], []
+    for job in jobs:
+        if movieReadable(job[0]):
+            waiting.append(job)
+        else:
+            results.append((job[0], 'cannot read this movie file (damaged, or not a video?)'))
+            writeLog(label, *results[-1])
+    at_once = min(at_once, len(waiting), os.cpu_count() or 1)
+    if at_once <= 1:
+        for job in waiting:
+            print('\n' + job[0])
+            results.append((job[0], runOne(label, function, *job)))
+        printSummary(label, results, time.time() - start_time)
+        return results
+    print('\n' + label + ': ' + str(len(waiting)) + ' clips, ' + str(at_once) + ' at the same time  (ctrl-C stops after the clips under way)')
+    # each process does its calculations on its own share of the processor
+    limits = {name: str(max(1, (os.cpu_count() or 1) // at_once)) for name in
+              ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS']}
+    before = {name: os.environ.get(name) for name in limits}
+    os.environ.update(limits)
+    try:
+        with ProcessPoolExecutor(at_once, mp_context=multiprocessing.get_context('spawn'), initializer=_ignoreCtrlC) as pool:
+            futures = {pool.submit(_quietly, function, job): job[0] for job in waiting}
+            try:
+                for future in as_completed(futures):
+                    results.append(reportJob(label, futures, future, len(waiting)))
+            except KeyboardInterrupt:
+                print('\n==> stopping: the clips under way are finished first (about a minute)')
+                for future in futures:
+                    future.cancel()
+                reported = [f for f, outcome in results]
+                for future, f in futures.items():
+                    if f not in reported and not future.cancelled():
+                        results.append(reportJob(label, futures, future, len(waiting)))
+                results.append((label, 'stopped'))
+    finally:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+    printSummary(label, results, time.time() - start_time)
+    return results
+
+def reportJob(label, futures, future, n):
+    ''' print what one process of runParallel printed; returns (clip, outcome) '''
+    f = futures[future]
+    try:
+        text, outcome, details = future.result()
+    except Exception as e:   # the process itself stopped
+        text, outcome, details = '', type(e).__name__ + ': ' + str(e), ''
+    print('\n' + f + '   (' + str(sum(other.done() and not other.cancelled() for other in futures)) + ' of ' + str(n) + ')')
+    print(text.rstrip() if outcome == 'ok' else (text.rstrip() + '\n==> PROBLEM: ' + outcome).strip(), flush=True)
+    if details:
+        writeLog(label, f, 'traceback:\n' + details)
+    writeLog(label, f, outcome)
+    return f, outcome
+
+def _ignoreCtrlC():
+    import signal
+    signal.signal(signal.SIGINT, signal.SIG_IGN)   # ctrl-C is for trackBatch, which lets this clip finish
+
+def _quietly(function, job):
+    ''' in another process: (what it printed, 'ok' or the problem, details) '''
+    import io
+    text, outcome, details = io.StringIO(), 'ok', ''
+    with contextlib.redirect_stdout(text):
+        try:
+            function(*job)
+        except SystemExit as e:
+            outcome = 'ok' if e.code in [None, 0, ''] else 'exited: ' + str(e.code).strip()
+        except Exception as e:
+            outcome, details = type(e).__name__ + ': ' + str(e), traceback.format_exc()
+    return text.getvalue(), outcome, details
+
+#### everything that does not need a person ###################################
+
+@contextlib.contextmanager
+def noQuestions():
+    ''' inside the with-block, a script that asks something stops with an error instead of waiting for an answer '''
+    import builtins
+    ask = builtins.input
+    def refuse(question=''):
+        raise RuntimeError('needs an answer, so run this clip by itself: ' + str(question).strip())
+    builtins.input = refuse
+    try:
+        yield
+    finally:
+        builtins.input = ask
+
+def runUnattended():
+    '''
+    the steps that need no one, one after another: track the path of new clips (autoTracker) and analyze it, track the steps
+    in the bouts of the plan (autoStepper), analyze steps (analyzeSteps). Then list what waits for a person.
+    '''
+    todo = lambda key: filesToDo(stepByKey(key), stepByKey(key)[5]())
+    bouts = sum(len(rows) for rows in boutsToTrack().values())
+    print('\nEverything that does not need you:')
+    print('  track and analyze the path      ' + str(len(todo('3'))) + ' clips')
+    print('  analyze the path                ' + str(len(todo('5'))) + ' clips tracked already')
+    print('  track steps automatically       ' + str(bouts) + ' bouts in the plan')
+    print('  analyze steps                   ' + str(len(todo('10'))) + ' clips')
+    if not (todo('3') or todo('5') or bouts or todo('10')):
+        print('\nNothing to do.')
+        printWaiting()
+        return
+    if not askYesNo('\nStart? (no questions after this; ctrl-C stops)'):
+        return
+    if todo('3') or todo('5'):
+        checkScale()
+    start_time = time.time()
+    with noQuestions():
+        stopped = _runUnattended(todo)
+    print('\n' + ('Stopped' if stopped else 'Finished') + ' after ' + formatTime(time.time() - start_time))
+    printWaiting()
+
+def _runUnattended(todo):
+    ''' returns True if stopped with ctrl-C '''
+    ended = lambda results: any(outcome == 'stopped' for f, outcome in results)
+    if todo('3'):
+        import autoTracker
+        track = lambda f: autoTracker.main(f, difference_threshold='auto', track=True, showTracking=False, redo='skip')
+        if ended(runBatch('autoTracker', track, todo('3'))):
+            return True
+    if todo('5'):
+        import analyzeTrack
+        cruise, stop = analyzeTrack.loadCruiseSpeed('.'), analyzeTrack.loadStopSpeed('.')   # the group speeds of this folder, if chosen
+        analyze = lambda f: analyzeTrack.main(f, bl_speed_threshold=stop if stop is not None else analyzeTrack.DEFAULT_STOP_SPEED,
+                                              cruise_speed=cruise)
+        if ended(runBatch('analyzeTrack', analyze, todo('5'))):
+            return True
+    topUp()
+    rows = [row for animal in boutsToTrack().values() for row in animal]
+    if rows and ended(trackSteps(rows, ask=False)):
+        return True
+    if todo('10'):
+        import analyzeSteps
+        return ended(runBatch('analyzeSteps', analyzeSteps.main, todo('10')))
+    return False
+
+def printWaiting():
+    ''' what only a person can do now '''
+    files = clips()
+    waiting = []
+    flagged = [f for f in files if clipStatus(f)['flagged']]
+    if flagged:
+        waiting.append('4   track ' + str(len(flagged)) + ' clips by clicking: their tracks were flagged as bad')
+    new = animalsNotInPlan(files)
+    if new:
+        waiting.append('p   look at the paths,  5  choose the group cruise speed,  8  choose bouts: ' +
+                       str(len(new)) + ' animals are not in the plan yet')
+    check = sum(len(sheets) for sheets in boutsToCheck(files).values())
+    if check:
+        waiting.append('k   check the automatic steps in ' + str(check) + ' bouts')
+    by_hand = sum(row['status'] == 'started' for row in cruiseSummaries.currentPlan())
+    if by_hand:
+        waiting.append('9   finish ' + str(by_hand) + ' bouts that were started by hand')
+    left = sum(len(rows) for rows in boutsToTrack().values())
+    if left:
+        waiting.append('9   track ' + str(left) + ' bouts by hand, or a (automatic) if their species has settings')
+    legs = len(filesToDo(stepByKey('m'), clipsWithSteps()))
+    if legs:
+        waiting.append('m   mark leg 4 in ' + str(legs) + ' clips')
+    print('\nWaiting for you:' if waiting else '\nNothing is waiting for you here.')
+    for line in waiting:
+        print('  ' + line)
 
 def isMovie(f):
     return os.path.splitext(f)[1].lower() in ['.mp4', '.mov']

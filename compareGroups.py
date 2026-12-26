@@ -396,7 +396,7 @@ def getSheets(excel_file):
     
     for i, datatype in enumerate(all_datatypes):
         try:
-            all_dataframes[i] = pd.read_excel(excel_file, sheet_name=datatype, index_col=None)
+            all_dataframes[i] = gaitFunctions.readExcel(excel_file, sheet_name=datatype, index_col=None)
         except:
             all_dataframes[i] = pd.DataFrame()
 

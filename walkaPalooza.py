@@ -99,7 +99,7 @@ def main(movie_file, leg_set='coordinated', fps_list=(5, 10, 30)):
 
     # where the animal is and which way it faces (from the tracking data)
     excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
-    pathtracking = pd.read_excel(excel_file, sheet_name='pathtracking')
+    pathtracking = gaitFunctions.readExcel(excel_file, sheet_name='pathtracking')
     path_stats = gaitFunctions.loadPathStats(movie_file)
     centers, angles, body_length = frameStepper.viewGeometry(pathtracking, path_stats, first, last)
     if centers is None:

@@ -2,6 +2,7 @@
 
 import numpy as np
 import sys
+import clipSummary
 import gaitFunctions
 import pandas as pd
 from openpyxl import load_workbook
@@ -23,7 +24,7 @@ def main(movie_file):
     excel_file_exists, excel_filename = gaitFunctions.checkForExcel(movie_file.split('.')[0]) 
     
     # find steptracking sheets in this excel file (bouts skipped in the step tracking plan are left out)
-    xl = pd.ExcelFile(excel_filename)
+    xl = gaitFunctions.excelFile(excel_filename)
     sheets = xl.sheet_names
     steptracking_sheets, skipped_sheets = gaitFunctions.stepTrackingSheets(excel_filename, movie_file)
     if skipped_sheets:
@@ -45,10 +46,10 @@ def main(movie_file):
     legs = gaitFunctions.getLegNames(num_feet)
 
     # get pathtracking_df for this movie
-    pathtracking_df = pd.read_excel(excel_filename, sheet_name='pathtracking', index_col=None)
+    pathtracking_df = gaitFunctions.readExcel(excel_filename, sheet_name='pathtracking', index_col=None)
     
     # get pathstats_df for this movie
-    pathstats_df = pd.read_excel(excel_filename, sheet_name='path_stats', index_col=None)
+    pathstats_df = gaitFunctions.readExcel(excel_filename, sheet_name='path_stats', index_col=None)
     
     # get rid of old sheets if present step_timing, gait_styles, step_stats
     removeOldStepSheets(excel_filename, sheets)
@@ -62,6 +63,7 @@ def main(movie_file):
     legID DownTime UpTime stance swing gait duty midSwingTime
     '''
     data_for_steps = []
+    analyzed = []   # which marks these results are made from
     header = 'legID,DownTime,UpTime,stance,swing,gait,duty,midSwingTime'
 
     for steptracking_sheet in steptracking_sheets:
@@ -69,6 +71,7 @@ def main(movie_file):
         print('... getting steps from ' + steptracking_sheet)
         # load mov_data = a dictionary of UP and DOWN times for each leg ... or complain that this data is not available
         mov_data, excel_filename = gaitFunctions.loadUpDownData(excel_filename, steptracking_sheet)
+        analyzed.append([steptracking_sheet, marksFingerprint(mov_data, pathstats_df)])
     
         # collect step data from mov_data
         up_down_times, last_event = gaitFunctions.getUpDownTimes(mov_data)
@@ -214,6 +217,8 @@ def main(movie_file):
     print('\nSaving gaits to gait_styles sheet ... \n')
     with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
         gait_df.to_excel(writer, index=False, sheet_name='gait_styles')
+        # which marks this was made from, so trackBatch can tell when they have changed since (clipSummary)
+        pd.DataFrame(analyzed, columns=['bout', 'fingerprint']).to_excel(writer, index=False, sheet_name=clipSummary.ANALYSIS_SHEET)
 
     # DONE WITH MAIN
     return 
@@ -274,15 +279,21 @@ def metachronalRatioAndBearing(step_data_df, pathtracking_df):
     return step_data_df
 
 def removeOldStepSheets(excel_filename, sheets):
-    ''' remove the step_timing, gait_styles and step_stats sheets (if present) from an excel file '''
-    old_sheets = [s for s in ['step_timing', 'gait_styles', 'step_stats'] if s in sheets]
+    ''' remove the step_timing, gait_styles, step_stats and step_analysis sheets (if present) from an excel file '''
+    old_sheets = [s for s in ['step_timing', 'gait_styles', 'step_stats', clipSummary.ANALYSIS_SHEET] if s in sheets]
     if not old_sheets:
         return
-    wb = load_workbook(excel_filename)
+    wb = gaitFunctions.patiently(load_workbook, excel_filename)
     for sheet in old_sheets:
         print('... Removing old ' + sheet)
         wb.remove(wb[sheet])
     gaitFunctions.saveWorkbook(wb, excel_filename)
+
+def marksFingerprint(mov_data, pathstats_df):
+    ''' a code for the marks of a bout and the cruise bouts of the clip (clipSummary.fingerprint) '''
+    marks = clipSummary.marksOf(list(mov_data.items()))
+    cruising = pathstats_df.loc[pathstats_df['path parameter'] == 'cruise bout timing', 'value'].values
+    return clipSummary.fingerprint(marks, cruising[0] if len(cruising) and pd.notna(cruising[0]) else '')
 
 def badLeg(leg, movie_file):
     print('\n **** No data for ' + leg + ' ****')
@@ -633,7 +644,7 @@ def combineSteptracking(excel_file):
     key = legs
     '''
     
-    xl = pd.ExcelFile(excel_file)
+    xl = gaitFunctions.excelFile(excel_file)
     sheets = xl.sheet_names
     steptracking_sheets = sorted([x for x in sheets if 'steptracking' in x ])
     

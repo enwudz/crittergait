@@ -32,6 +32,7 @@ import glob
 import cv2
 import numpy as np
 import pandas as pd
+import gaitFunctions
 import manualCritterMeasurement
 from manualCritterMeasurement import (chooseMeasurementFrame, getFrame, loadPathStats,
                                       savePathStats, MEASURED_FOLDER)
@@ -66,7 +67,7 @@ def movieFor(clip_file):
 
 def hasTracking(clip_file):
     try:
-        return 'xcoords' in pd.read_excel(excelFor(clip_file), sheet_name='pathtracking', nrows=0).columns
+        return 'xcoords' in gaitFunctions.readExcel(excelFor(clip_file), sheet_name='pathtracking', nrows=0).columns
     except Exception:
         return False
 
@@ -99,7 +100,7 @@ def doMeasurements(selected_files, redo=False):
             print('Already measured: ' + clip_name)
             continue
 
-        pathtracking = pd.read_excel(excel_file, sheet_name='pathtracking')
+        pathtracking = gaitFunctions.readExcel(excel_file, sheet_name='pathtracking')
         lengths, widths = pathtracking['lengths'].values, pathtracking['widths'].values
 
         # tracked by clicking (clickerTracker): it measured the animal already, same size in every frame

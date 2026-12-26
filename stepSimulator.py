@@ -562,10 +562,10 @@ if __name__== "__main__":
                 if 0 < duty <= 1:
                     main(num_legs, contra, ipsi, duty)
                 else:
-                    exit('\nInvalid duty factor: ' + str(duty))
+                    sys.exit('\nInvalid duty factor: ' + str(duty))
             else:
-                exit('\nInvalid contralateral phase offset: ' + str(contra))
+                sys.exit('\nInvalid contralateral phase offset: ' + str(contra))
         else:
-            exit('\nInvalid ipsilateral phase offset: ' + str(ipsi))
+            sys.exit('\nInvalid ipsilateral phase offset: ' + str(ipsi))
     else:
-        exit('\nInvalid leg number: ' + str(num_legs))
+        sys.exit('\nInvalid leg number: ' + str(num_legs))

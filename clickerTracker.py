@@ -490,7 +490,7 @@ def bestFrame(df, clicker):
 
 def hasTracking(excel_file):
     try:
-        return 'xcoords' in pd.read_excel(excel_file, sheet_name='pathtracking', nrows=0).columns
+        return 'xcoords' in gaitFunctions.readExcel(excel_file, sheet_name='pathtracking', nrows=0).columns
     except Exception:
         return False
 

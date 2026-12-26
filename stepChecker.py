@@ -226,18 +226,23 @@ def waitingBouts(movie_file):
 
 def boutTimes(excel_file, sheet):
     ''' start and end (s) of an automatically tracked bout, from the sheet auto_bouts '''
-    bouts = pd.read_excel(excel_file, sheet_name=autoStepper.BOUTS_SHEET)
+    bouts = gaitFunctions.readExcel(excel_file, sheet_name=autoStepper.BOUTS_SHEET)
     row = bouts[bouts['bout'] == sheet].iloc[-1]
     return float(row['start']), float(row['end'])
+
+def trackedBy(excel_file, sheet):
+    ''' the version of the tracker that made the marks of this bout, from the sheet auto_bouts '''
+    bouts = gaitFunctions.readExcel(excel_file, sheet_name=autoStepper.BOUTS_SHEET)
+    return str(bouts[bouts['bout'] == sheet].iloc[-1]['tracked by'])
 
 def checkBout(bout):
     ''' open the window on one bout and save what was done. Returns the number of checks left '''
     movie_file, sheet = bout['clip'], bout['sheet']
     excel_file = gaitFunctions.checkForExcel(movie_file)[1]
     all_checks = autoStepper.loadChecks(excel_file)
-    names = pd.ExcelFile(excel_file).sheet_names
+    names = gaitFunctions.excelFile(excel_file).sheet_names
     if checkedSheet(sheet) not in names:   # corrections go in a copy
-        autoStepper.writeSheets(excel_file, {checkedSheet(sheet): pd.read_excel(excel_file, sheet_name=autoSheet(sheet))})
+        autoStepper.writeSheets(excel_file, {checkedSheet(sheet): gaitFunctions.readExcel(excel_file, sheet_name=autoSheet(sheet))})
     stepper = frameStepper.openBout(movie_file, (bout['start'], bout['end']), checkedSheet(sheet), StepChecker)
     checks = all_checks[all_checks['bout'] == sheet].sort_values('number').to_dict('records')
     for c in checks:
@@ -262,7 +267,7 @@ def corrections(excel_file, sheet, checked=None):
     '''
     before = frameStepper.loadFootData(excel_file, autoSheet(sheet))
     after = frameStepper.loadFootData(excel_file, checked or checkedSheet(sheet))
-    times = pd.read_excel(excel_file, sheet_name='pathtracking')['times'].values.astype(float)
+    times = gaitFunctions.readExcel(excel_file, sheet_name='pathtracking')['times'].values.astype(float)
     frame_time = pd.Series(times).diff().median()
     checks = autoStepper.loadChecks(excel_file)
     checks = checks[checks['bout'] == sheet]
@@ -314,10 +319,10 @@ def approve(bouts):
                 print('... ' + clip + ' ' + sheet + ': already has marks (' + by_hand + '), left alone')
                 continue
             changed = corrections(excel_file, sheet)
-            tables[sheet] = pd.read_excel(excel_file, sheet_name=checkedSheet(sheet))
+            tables[sheet] = gaitFunctions.readExcel(excel_file, sheet_name=checkedSheet(sheet))
             remove.append(checkedSheet(sheet))
             random += randomRows(excel_file, sheet, 'approved')
-            rows.append(dict(zip(SOURCE_COLUMNS, [sheet, autoStepper.VERSION + ', checked', changed['marks'], changed['checks'], changed['moved'],
+            rows.append(dict(zip(SOURCE_COLUMNS, [sheet, trackedBy(excel_file, sheet) + ', checked', changed['marks'], changed['checks'], changed['moved'],
                                                   changed['added'], changed['deleted'], round(changed['minutes'], 1), today])))
         if not tables:
             continue
@@ -337,7 +342,7 @@ def discard(bouts):
         excel_file = gaitFunctions.checkForExcel(clip)[1]
         sheets = [b['sheet'] for b in bouts if b['clip'] == clip]
         checks = autoStepper.loadChecks(excel_file)
-        tracked = pd.read_excel(excel_file, sheet_name=autoStepper.BOUTS_SHEET)
+        tracked = gaitFunctions.readExcel(excel_file, sheet_name=autoStepper.BOUTS_SHEET)
         random = withRandomRows(excel_file, sheets, [r for s in sheets for r in randomRows(excel_file, s, 'tracked by hand instead')])
         autoStepper.writeSheets(excel_file, {cruiseSummaries.RANDOM_SHEET: random,
                                              autoStepper.CHECKS_SHEET: checks[~checks['bout'].isin(sheets)],
@@ -351,13 +356,13 @@ _random_cache = {}
 def clipRandomMarks(movie_file):
     ''' (species, rows of random_marks) of the checked bouts in this clip; read again only if its excel file changed '''
     excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
-    mtime = os.path.getmtime(excel_file)
+    mtime = os.stat(excel_file).st_mtime_ns
     if _random_cache.get(movie_file, (None,))[0] != mtime:
         saved = frameStepper.loadSheet(excel_file, cruiseSummaries.RANDOM_SHEET)
         rows = saved.to_dict('records') if saved is not None else []
         source = frameStepper.loadSheet(excel_file, SOURCE_SHEET)
         if source is not None:   # bouts approved before random_marks was saved (Dec 22 2026): from the marks themselves
-            sheets = pd.ExcelFile(excel_file).sheet_names
+            sheets = gaitFunctions.excelFile(excel_file).sheet_names
             for bout, date in zip(source['bout'], source['approved']):
                 if bout not in [r['bout'] for r in rows] and bout in sheets and autoSheet(bout) in sheets:
                     rows += randomRows(excel_file, bout, 'approved', bout, date)

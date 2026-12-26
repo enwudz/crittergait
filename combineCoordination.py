@@ -119,6 +119,9 @@ def coordinationTable(all_step_df, gait_speeds_df, species_of_clip):
     one row per individual (uniq_id): pooled coordination analysis of all its clips.
     all_step_df and gait_speeds_df are the step_timing and gait_speeds sheets of a combined file.
     '''
+    if 'leg4_engaged' in all_step_df.columns:   # no leg 4 steps from bouts where leg 4 is not used (leg4Engagement)
+        special = all_step_df['legID'].isin(['L4', 'R4'])
+        all_step_df = all_step_df[~special | (all_step_df['leg4_engaged'] == True)]
     individuals = {}  # uniq_id: {'species', 'pooled': {key: [arrays]}, 'per clip': {key: []}, 'grid': {point: count}}
     steps_by_clip = dict(tuple(all_step_df.groupby('clip')))
     gaits_by_clip = dict(tuple(gait_speeds_df.groupby('clip'))) if len(gait_speeds_df) else {}
@@ -165,7 +168,7 @@ def coordinationTable(all_step_df, gait_speeds_df, species_of_clip):
 
 def main(combined_file):
     print('Reading ' + combined_file + ' ...')
-    sheets = pd.read_excel(combined_file, sheet_name=['step_timing', 'gait_speeds'], index_col=None)
+    sheets = gaitFunctions.readExcel(combined_file, sheet_name=['step_timing', 'gait_speeds'], index_col=None)
     all_step_df, gait_speeds_df = sheets['step_timing'], sheets['gait_speeds']
     species = clipSpecies(sorted(all_step_df['clip'].unique()), os.path.dirname(os.path.abspath(combined_file)))
     df = coordinationTable(all_step_df, gait_speeds_df, species)

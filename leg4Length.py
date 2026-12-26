@@ -68,12 +68,14 @@ import os
 import sys
 from multiprocessing import Pool
 
-import cv2
 import numpy as np
-import pandas as pd
-from scipy.ndimage import gaussian_filter1d
 
+import clipSummary
+import cruiseSummaries
 import gaitFunctions
+from gaitFunctions import Later
+
+cv2, pd, ndimage = Later('cv2'), Later('pandas'), Later('scipy.ndimage')   # not needed for the menu of trackBatch
 
 SHEET = 'leg4_length'            # marked by hand
 AUTO_SHEET = 'leg4_length_auto'  # automatic
@@ -214,10 +216,10 @@ def headRight(crops, backgrounds, corner, BL):
         if t and ax[t] @ ax[t - 1] < 0:
             ax[t] *= -1
     where = cen + corner
-    if (ax * np.gradient(gaussian_filter1d(where, 5, axis=0), axis=0)).sum() < 0:
+    if (ax * np.gradient(ndimage.gaussian_filter1d(where, 5, axis=0), axis=0)).sum() < 0:
         ax *= -1                                       # it walks head first
-    angle = gaussian_filter1d(np.unwrap(np.arctan2(ax[:, 1], ax[:, 0])), 2)
-    where = gaussian_filter1d(where, 2, axis=0) - corner
+    angle = ndimage.gaussian_filter1d(np.unwrap(np.arctan2(ax[:, 1], ax[:, 0])), 2)
+    where = ndimage.gaussian_filter1d(where, 2, axis=0) - corner
     z = PX / np.median(length)
     W, H = int(.62 * PX), int(.6 * PX)
     pics, outs, moves = [], [], []
@@ -896,11 +898,7 @@ def isTaxon(movie, taxa):
     names = [os.path.basename(os.path.dirname(os.path.abspath(movie))), os.path.basename(movie)]
     if any(taxon in name.lower() for taxon in taxa for name in names):
         return True
-    try:
-        info = gaitFunctions.loadIdentityInfo(movie, os.path.splitext(movie)[0] + '.xlsx') or {}
-        names.append(str(info.get('species', '')))
-    except Exception:
-        pass
+    names.append((clipSummary.get(movie) or {}).get('species', ''))
     return any(taxon in name.lower() for taxon in taxa for name in names)
 
 
@@ -909,20 +907,15 @@ def isAutomatic(movie):
     return isTaxon(movie, AUTO_TAXA)
 
 
-_rear_steps = {}        # excel file: (when it changed, fewest steps of the two rear legs, all their steps, frames per second)
-
 def rearSteps(movie):
-    ''' (steps of the rear leg with the fewest, steps of both, frames per second), re-read only when the excel file changes '''
-    excel = os.path.splitext(movie)[0] + '.xlsx'
-    changed = os.path.getmtime(excel)
-    if _rear_steps.get(excel, (None,))[0] != changed:
-        try:
-            info = readClip(movie, excel)
-            n = [sum(len(ups[leg]) for ups in info['bouts'].values()) for leg in ('L4', 'R4')]
-            _rear_steps[excel] = (changed, min(n), sum(n), info['fps'])
-        except Exception:      # no path or no rear-leg steps
-            _rear_steps[excel] = (changed, 0, 0, 0)
-    return _rear_steps[excel][1:]
+    ''' (steps of the rear leg with the fewest, steps of both, frames per second); not the bouts skipped in the plan '''
+    summary = clipSummary.get(movie)
+    if summary is None or summary['info'] is None or not summary['status']['tracked'] or len(summary['info']['times']) < 2:
+        return 0, 0, 0      # no path
+    skipped = cruiseSummaries.skippedSheets(os.path.join(os.path.dirname(movie), cruiseSummaries.PLAN_FILE))
+    bouts = [marks for sheet, marks in summary['marks'].items() if (os.path.basename(movie), sheet) not in skipped]
+    n = [sum(len(marks.get(leg + '_up', [])) for marks in bouts) for leg in ('L4', 'R4')]
+    return (min(n), sum(n), 1 / np.median(np.diff(summary['info']['times']))) if sum(n) else (0, 0, 0)
 
 
 def goodRate(movie):
@@ -934,7 +927,7 @@ def toMark(movies, marked=None):
     the clips that still need marking by hand: each clip, but one clip per animal in AUTO_TAXA (the one
     with the most steps of both rear legs). marked: the clips marked already, if known
     '''
-    from analyzeTrack import individualID
+    from cruiseSummaries import individualID
     if marked is None:
         marked = [m for m in movies if measured(os.path.splitext(m)[0] + '.xlsx')]
     one = [m for m in movies if isAutomatic(m)]

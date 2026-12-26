@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Tests of the parts of trackBatch that decide what is done, and of saving. No videos or windows needed:
+it makes small Excel files in a temporary folder. Takes a few seconds.
+
+usage:
+    python testTrackBatch.py
+"""
+
+import contextlib
+import io
+import os
+import pickle
+import shutil
+import tempfile
+import time
+
+import numpy as np
+import pandas as pd
+
+import autoStepper
+import clipSummary
+import frameStepper
+import gaitFunctions
+import leg4Engagement
+import trackBatch
+
+CLIP = '20990101-s01-t01_000-010'
+LEGS = ['L1', 'R1', 'L2', 'R2', 'L3', 'R3', 'L4', 'R4']
+
+def legMarks(first, stride=1., stance=.6, end=9.5):
+    downs = np.round(np.arange(first, end, stride), 3)
+    return list(downs), [round(d + stance, 3) for d in downs if d + stance < end]
+
+def makeClip(clip=CLIP, marks=None, species='tardigrade'):
+    ''' an Excel file with a path, one tracked bout and its step analysis; marks: {leg: (downs, ups)} to replace '''
+    times = np.round(np.arange(1, 221) / 22, 4)
+    legs = dict({leg: legMarks(.2 + .1 * i) for i, leg in enumerate(LEGS)}, **(marks or {}))
+    steps = pd.DataFrame({'leg_state': [leg + s for leg in legs for s in ['_down', '_up']],
+                          'times': [' '.join(str(float(t)) for t in part) for leg in legs for part in legs[leg]]})
+    timing = [(leg, d) for leg in legs for d in legs[leg][0][:-1]]
+    with pd.ExcelWriter(clip + '.xlsx') as writer:
+        for sheet, table in {
+                'identity': pd.DataFrame({'Parameter': ['species', 'num_legs'], 'Value': [species, 8]}),
+                'pathtracking': pd.DataFrame({'times': times, 'xcoords': 1., 'speed': 50., 'lengths': 100., 'stops': 0}),
+                'path_stats': pd.DataFrame({'path parameter': ['body length (pixels)', 'cruise bout timing'], 'value': [100, '0.1-9.9']}),
+                'steptracking_0-10': steps,
+                'step_timing': pd.DataFrame(timing, columns=['legID', 'DownTime'])}.items():
+            table.to_excel(writer, index=False, sheet_name=sheet)
+
+def quiet(function, *args, **kwargs):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return function(*args, **kwargs)
+
+def same(a, b):
+    ''' the same summary (arrays compared as text) '''
+    return repr(sorted(a.items(), key=str)) == repr(sorted(b.items(), key=str))
+
+#### the tests ###############################################################
+
+def testSummaries():
+    makeClip()
+    movie = CLIP + '.mp4'
+    first = clipSummary.get(movie)
+    excel = os.path.abspath(CLIP + '.xlsx')
+    fast, slow = clipSummary._FastBook, clipSummary._SlowBook
+    try:
+        import python_calamine
+        clipSummary._FastBook = slow
+        assert same(first, clipSummary.read(movie, excel)), 'the two Excel readers do not give the same summary'
+        assert python_calamine
+    except ImportError:
+        print('  (python-calamine is not installed: only openpyxl tested)')
+    finally:
+        clipSummary._FastBook = fast
+
+    # the next launch: from the saved summaries, without opening the Excel file
+    clipSummary.save()
+    clipSummary._folders.clear()
+    read, clipSummary.read = clipSummary.read, None
+    try:
+        assert same(first, clipSummary.get(movie))
+    finally:
+        clipSummary.read = read
+    # damaged, or from another version of the scripts: read again
+    saved = clipSummary._saveFile(os.getcwd())
+    other = pickle.load(open(saved, 'rb'))
+    other['code'] = 'another version'
+    for content in [b'not a pickle', pickle.dumps(other), b'']:
+        with open(saved, 'wb') as f:
+            f.write(content)
+        clipSummary._folders.clear()
+        assert same(first, clipSummary.get(movie))
+    # an Excel file that cannot be read is reported, and not remembered
+    with open('bad.xlsx', 'wb') as f:
+        f.write(b'not an Excel file')
+    assert clipSummary.get('bad.mp4') is None and len(clipSummary.problems) == 1
+    assert trackBatch.clipStatus('bad.mp4')['excel'] and not trackBatch.clipStatus('bad.mp4')['tracked']
+    clipSummary.problems.clear()
+    os.remove('bad.xlsx')
+
+def testOutOfDate():
+    ''' step 10 notices when marks changed, a bout is skipped, or cruise bouts changed '''
+    import analyzeSteps
+    makeClip()
+    movie, excel, sheet = CLIP + '.mp4', CLIP + '.xlsx', 'steptracking_0-10'
+    status = lambda: (trackBatch.clipStatus(movie)['steps_current'], trackBatch.outOfDate(movie))
+    assert status() == (True, False), 'analyzed before fingerprints were saved'
+    feet = frameStepper.loadFootData(excel, sheet)
+    feet['L2'].remove(feet['L2'][4])
+    feet['L2'].remove(feet['L2'][4])
+    frameStepper.saveFootData(excel, sheet, feet, LEGS)
+    assert status() == (False, True), 'a step was removed'
+
+    stats = gaitFunctions.readExcel(excel, sheet_name='path_stats')
+    marks, _ = gaitFunctions.loadUpDownData(excel, sheet)
+    code = pd.DataFrame([[sheet, analyzeSteps.marksFingerprint(marks, stats)]], columns=['bout', 'fingerprint'])
+    autoStepper.writeSheets(excel, {clipSummary.ANALYSIS_SHEET: code})
+    assert status() == (True, False), 'analyzed again'
+    leg, t = 'R3', feet['R3'][-1][0]
+    feet[leg][-1] = (round(t - .045, 3), feet[leg][-1][1])
+    frameStepper.saveFootData(excel, sheet, feet, LEGS)
+    assert status() == (False, True), 'the last mark moved'
+    autoStepper.writeSheets(excel, {clipSummary.ANALYSIS_SHEET: code})
+    feet[leg][-1] = (t, feet[leg][-1][1])
+    frameStepper.saveFootData(excel, sheet, feet, LEGS)
+    assert status() == (True, False), 'and back'
+    stats.loc[1, 'value'] = '0.1-5'
+    autoStepper.writeSheets(excel, {'path_stats': stats})
+    assert status() == (False, True), 'the cruise bouts changed'
+
+def testEngagement():
+    ''' leg 4: walking, floating (up for a long time), dragging (only very short stances) '''
+    short = np.round(np.arange(.5, 9.5, .5), 3)
+    for name, marks, expected in [
+            ('walking', {}, 'engaged'),
+            ('floating', {'L4': ([.3, 8.], [1., 9.]), 'R4': ([.3, 8.], [1., 9.])}, 'floating'),
+            ('dragging', {leg: (list(short), [round(t + .0455, 3) for t in short]) for leg in ['L4', 'R4']}, 'dragging'),
+            ('no marks', {'L4': ([], []), 'R4': ([], [])}, leg4Engagement.NO_MARKS)]:
+        makeClip(marks=marks)
+        rows = leg4Engagement.boutTable([CLIP + '.mp4'])
+        assert [row['leg 4'] for row in rows] == [expected], name + ': ' + str(rows)
+        share = leg4Engagement.notEngagedShare(rows)['20990101-s01-t01']
+        assert np.isnan(share) if name == 'no marks' else share == (0 if name == 'walking' else 100)
+
+def testSettings():
+    ''' every species gets its own settings, and none is tracked with those of another '''
+    for name, row in [('exemplaris', 'H. exemplaris'), ('Minibiotus sp. a', 'Minibiotus'), ('Milnesium_unknown', 'Milnesium'),
+                      ('Ramazzottius sp. b1', 'Ramazzottius'), ('Pseudechiniscus sp. a', 'Pseudechiniscus'),
+                      ('Echiniscus sp. b', None), ('Diphascon sp. a', None), ('Macrobiotus sp. a', None), ('tracking_in_progress', None)]:
+        assert autoStepper.rowOf(name) == row, name
+    for settings in autoStepper.SPECIES.values():
+        assert os.path.exists(settings.model) and settings.leg4 in ['same', 'by hand', autoStepper.LEG4]
+    folder = os.path.abspath('Minibiotus sp. a')
+    os.makedirs(folder, exist_ok=True)
+    clip = os.path.join(folder, CLIP + '.mp4')
+    assert autoStepper.settingsFor(clip, 'tardigrade')[0] == 'Minibiotus'   # from the folder
+    assert autoStepper.settingsFor(clip, 'exemplaris')[0] == 'H. exemplaris'  # the Excel file wins
+    try:
+        autoStepper.settingsFor(CLIP + '.mp4', 'unknown')
+        raise AssertionError('tracked without settings')
+    except autoStepper.NoSettings:
+        pass
+    with open(autoStepper.SPECIES_FILE, 'w') as f:
+        f.write('H. exemplaris\n')
+    assert autoStepper.settingsFor(CLIP + '.mp4', 'unknown')[0] == 'H. exemplaris'
+    os.remove(autoStepper.SPECIES_FILE)
+
+@contextlib.contextmanager
+def busyFolder(times):
+    ''' the next `times` copies to or from the folder fail, as when OneDrive is busy; waiting takes no time '''
+    copy, sleep, left = shutil.copyfile, time.sleep, [times]
+    def fail(*args, **kwargs):
+        if left[0] > 0:
+            left[0] -= 1
+            raise TimeoutError(60, 'Operation timed out')
+        return copy(*args, **kwargs)
+    shutil.copyfile, time.sleep = fail, lambda seconds: None
+    try:
+        yield
+    finally:
+        shutil.copyfile, time.sleep = copy, sleep
+
+def testSaving():
+    ''' when OneDrive is busy: try again; the window stays open until the marks are saved '''
+    makeClip()
+    excel, sheet = CLIP + '.xlsx', 'steptracking_0-10'
+    with busyFolder(3):
+        quiet(autoStepper.writeSheets, excel, {'note': pd.DataFrame({'a': [1]})})
+    assert 'note' in gaitFunctions.excelFile(excel).sheet_names
+
+    class Stepper(frameStepper.FrameStepper):   # the window without its pictures
+        def __init__(self):
+            self.excel_file, self.sheet, self.legs, self.feet = excel, sheet, LEGS, frameStepper.loadFootData(excel, sheet)
+            self.unsaved, self.unsaved_checks, self.save_problem, self.message = True, False, '', ''
+            self.flags, self.accepted = [], []
+    stepper = Stepper()
+    stepper.feet['L1'].pop()
+    left = len(stepper.feet['L1'])
+    with busyFolder(1000):
+        assert not quiet(stepper.save) and stepper.unsaved and 'NOT SAVED YET' in stepper.save_problem
+    assert len(frameStepper.loadFootData(excel, sheet)['L1']) == left + 1
+    assert stepper.save() and not stepper.unsaved and stepper.save_problem == ''
+    assert len(frameStepper.loadFootData(excel, sheet)['L1']) == left
+
+    # a file that cannot be opened is a problem, never 'no marks'
+    read, sleep = pd.read_excel, time.sleep
+    def refuse(*args, **kwargs):
+        raise PermissionError(1, 'Operation not permitted')
+    pd.read_excel, time.sleep = refuse, lambda seconds: None
+    try:
+        quiet(frameStepper.loadFootData, excel, sheet)
+        raise AssertionError('an unreadable file was taken for one without marks')
+    except PermissionError:
+        pass
+    finally:
+        pd.read_excel, time.sleep = read, sleep
+    assert frameStepper.loadFootData(excel, 'steptracking_50-60') == {}
+
+def toyJob(movie, what):
+    print('working on ' + movie)
+    if what == 'exit':
+        raise SystemExit('no path')
+    if what == 'ask':
+        input('a question')
+    if what == 'fail':
+        raise ValueError('went wrong')
+
+def testParallel():
+    ''' several clips at once: one that fails does not stop the others '''
+    readable, trackBatch.movieReadable = trackBatch.movieReadable, lambda movie: movie != 'broken.mp4'
+    try:
+        jobs = [('a.mp4', 'ok'), ('b.mp4', 'fail'), ('c.mp4', 'exit'), ('d.mp4', 'ask'), ('e.mp4', 'ok'), ('broken.mp4', 'ok')]
+        results = dict(quiet(trackBatch.runParallel, 'test', toyJob, jobs))
+    finally:
+        trackBatch.movieReadable = readable
+    assert results['a.mp4'] == results['e.mp4'] == 'ok', results
+    assert results['b.mp4'] == 'ValueError: went wrong' and results['c.mp4'] == 'exited: no path', results
+    assert results['d.mp4'].startswith('EOFError') and results['broken.mp4'].startswith('cannot read'), results
+
+def main():
+    here = os.getcwd()
+    folder = tempfile.mkdtemp(prefix='crittergait_test_')
+    clipSummary.saveFolder = lambda: os.path.join(folder, 'saved')
+    os.chdir(folder)
+    try:
+        for test in [testSummaries, testOutOfDate, testEngagement, testSettings, testSaving, testParallel]:
+            test()
+            print('ok   ' + test.__name__)
+    finally:
+        os.chdir(here)
+        shutil.rmtree(folder, ignore_errors=True)
+    print('all tests passed')
+
+if __name__ == '__main__':
+    main()
