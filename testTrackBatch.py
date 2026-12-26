@@ -24,6 +24,7 @@ import clipSummary
 import frameStepper
 import gaitFunctions
 import leg4Engagement
+import stepChecker
 import trackBatch
 
 CLIP = '20990101-s01-t01_000-010'
@@ -218,6 +219,51 @@ def testSaving():
         pd.read_excel, time.sleep = read, sleep
     assert frameStepper.loadFootData(excel, 'steptracking_50-60') == {}
 
+def testUndo():
+    ''' stepChecker: o takes back every kind of change, one at a time, and what is saved is what is shown '''
+    makeClip()
+    excel, sheet = CLIP + '.xlsx', 'steptracking_0-10'
+    times = np.arange(0, 10, .05)
+    stepper = stepChecker.StepChecker(CLIP + '.mp4', excel, sheet, LEGS, times, times, None, None, 100, LEGS)
+    marks = {leg: stepper.feet[leg] for leg in ['L1', 'R2']}
+    stepper.setChecks([dict(number=i + 1, leg=leg, time=marks[leg][m][0], question='right frame?', done='', seconds=0.)
+                       for i, (leg, m) in enumerate([('L1', 2), ('L1', 5), ('R2', 3)])])
+    stepper.since = time.time()
+    stepper.nextFlag()
+    state = lambda: ({leg: list(m) for leg, m in stepper.feet.items() if m}, [c['done'] for c in stepper.checks],
+                     stepper.current['number'], stepper.finished, stepper.inserting, stepper.leg, stepper.position)
+    press = lambda keys: [stepper.onKey(ord(k)) for k in keys]
+    first = state()
+    press('o')
+    assert state() == first and 'nothing to undo' in stepper.message
+    # step back and move the mark, next, delete a mark, skip, all checks done, back, insert a step
+    states = []
+    for around, key in [('n', 'm'), ('', 'k'), ('', 'x'), ('', 'c'), ('', 'k'), ('', 'c'), ('', 'a'), ('b', 'i'), ('', 'd'), ('nn', 'u')]:
+        press(around)
+        before = state()
+        press(key)
+        if state()[:5] != before[:5]:
+            states.append((key, before))
+    assert {key for key, _ in states} >= set('mkxcaidu'), states
+    assert len(states) == len(stepper.history)
+    for key, before in reversed(states):
+        press('o')
+        assert state() == before, key
+        assert stepper.message.startswith('undone: ' + stepper.UNDO[key]), stepper.message
+    assert state()[0] == first[0] and state()[1] == first[1]
+    press('o')
+    assert 'nothing to undo' in stepper.message
+    assert stepper.save()
+    saved = frameStepper.loadFootData(excel, sheet)
+    assert {leg: m for leg, m in saved.items() if m} == first[0]
+    # a mark added by mistake: gone after undo, also when it was saved in between
+    press('k')
+    press('nm')
+    stepper.save()
+    press('o')
+    stepper.save()
+    assert {leg: m for leg, m in frameStepper.loadFootData(excel, sheet).items() if m} == first[0]
+
 def toyJob(movie, what):
     print('working on ' + movie)
     if what == 'exit':
@@ -245,7 +291,7 @@ def main():
     clipSummary.saveFolder = lambda: os.path.join(folder, 'saved')
     os.chdir(folder)
     try:
-        for test in [testSummaries, testOutOfDate, testEngagement, testSettings, testSaving, testParallel]:
+        for test in [testSummaries, testOutOfDate, testEngagement, testSettings, testSaving, testUndo, testParallel]:
             test()
             print('ok   ' + test.__name__)
     finally:

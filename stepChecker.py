@@ -25,6 +25,8 @@ keys (all the other frameStepper keys work too):
     i, then u and d      add a step that was missed (in either order); at the start or end of a bout one mark can be enough
     x                    delete the mark on this frame
                          (adding or deleting marks also clears the check, once downs and ups alternate)
+    o                    undo ("oops"): take back the last m, x, d, u, i, k, a or c, and go back to where you were.
+                         Press it again to take back the one before, up to when this bout was opened
     q                    save and close this bout; if its checks are done, the next one opens
 You can stop at any point: the next run carries on where you left off.
 
@@ -68,13 +70,16 @@ class StepChecker(frameStepper.FrameStepper):
     ''' frameStepper, going through the list of checks instead of its own quality-control flags '''
 
     HINT = ('left / right = look around   m = move the mark here   k = right (or fixed): next   '
-            'a = previous check   x = delete   d = down   u = up   i = insert a step   q = save and close')
+            'a = previous check   x = delete   d = down   u = up   i = insert a step   o = undo   q = save and close')
     LEG_LABEL = True
+    UNDO = {'m': 'moving a mark', 'x': 'deleting a mark', 'd': 'adding a foot down', 'u': 'adding a foot up',
+            'i': 'i (insert a step)', 'k': 'k (next check)', 'a': 'a (previous check)', 'c': 'c (skip to the next check)'}
 
     def __init__(self, *args, **kwargs):
         self.checks = []       # rows of the auto_checks sheet for this bout (dicts), in order
         self.current = None    # the check we are at
         self.finished = False  # went past the last check
+        self.history = []      # what o can undo: [(key, how things were before that key)]
         super().__init__(*args, **kwargs)
 
     def setChecks(self, checks):
@@ -105,8 +110,12 @@ class StepChecker(frameStepper.FrameStepper):
         self.playing = False
         self.inserting = 0
         self.goTo(self.frameOf(check['time']))
-        self.message = 'check {} of {}{}: {}   {}'.format(check['number'], len(self.checks),
-                                                       ' (done already)' if check['done'] else '', check['leg'], check['question'])
+        self.message = self.checkText()
+
+    def checkText(self):
+        check = self.current
+        return 'check {} of {}{}: {}   {}'.format(check['number'], len(self.checks), ' (done already)' if check['done'] else '',
+                                                  check['leg'], check['question'])
 
     def nextFlag(self):
         ''' c: the next check still to do, after the current one '''
@@ -192,6 +201,31 @@ class StepChecker(frameStepper.FrameStepper):
         else:
             self.message = 'no mark on this frame'
 
+    def snapshot(self):
+        ''' the marks, the checks done and where we are, to go back to with o '''
+        work = dict(feet={leg: list(marks) for leg, marks in self.feet.items() if marks}, done=[c['done'] for c in self.checks],
+                    current=self.current, finished=self.finished, inserting=self.inserting)
+        return work, dict(leg=self.leg, position=self.position, added=list(self.added))
+
+    def undo(self):
+        ''' o: take back the last key that changed a mark or a check, or went to another check '''
+        if not self.history:
+            self.message = 'nothing to undo in this bout'
+            return
+        self.countTime()   # the time spent stays with the check it was spent on
+        key, (work, place) = self.history.pop()
+        for name in ['current', 'finished', 'inserting']:
+            setattr(self, name, work[name])
+        for name in ['leg', 'position', 'added']:
+            setattr(self, name, place[name])
+        self.feet = work['feet']
+        for check, done in zip(self.checks, work['done']):
+            check['done'] = done
+        self.playing = False
+        self.unsaved = True   # the marks may have been saved since
+        self.updateFlags()
+        self.message = 'undone: ' + self.UNDO[key] + ('   ' + self.checkText() if self.current is not None else '')
+
     def draw(self):
         if self.current is None and self.checks:   # just opened: go to the first check
             self.since = time.time()
@@ -199,6 +233,16 @@ class StepChecker(frameStepper.FrameStepper):
         super().draw()
 
     def onKey(self, key):
+        if key == ord('o'):
+            self.undo()
+            return False
+        before = self.snapshot()
+        done = self.checkerKey(key)
+        if 0 < key < 256 and chr(key) in self.UNDO and self.snapshot()[0] != before[0]:   # it did something
+            self.history.append((chr(key), before))
+        return done
+
+    def checkerKey(self, key):
         if key == ord('m'):
             self.playing = False
             self.moveMark()
