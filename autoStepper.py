@@ -84,7 +84,7 @@ SPECIES = {
     'Pseudechiniscus': Settings(['pseudechiniscus'], VERSION, GENERAL, 3., .073, 'Pseudechiniscus', 'same', 3., .073),
     # the doubt score has not learned from Minibiotus: scored like H. exemplaris (tested Dec 25 2026)
     'Minibiotus':      Settings(['minibiotus'], VERSION + ' Minibiotus 1 + leg 4 model 1', MINIBIOTUS, 1., .073,
-                                'H. exemplaris', LEG4, .25, .15),
+                                'H. exemplaris', LEG4, .25, .15, timing_checks=False),   # Ian's choice, Dec 26 2026
 }
 SPECIES_FILE = 'tracker_species.txt'   # one line: the species of the clips in this folder, for clips labelled 'tardigrade'
 NOT_A_SPECIES = ['', 'nan', 'none', 'unknown', 'tardigrade']   # species in the identity sheet that say nothing
