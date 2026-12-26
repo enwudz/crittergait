@@ -114,9 +114,13 @@ def stepTime(t):
     return int(round(t, 4) * 1000) / 1000
 
 def loadSheet(excel_file, sheet):
+    '''
+    a sheet as a dataframe, or None if there is no such file or sheet. A file that is there but cannot be opened
+    now (OneDrive) is an error, not None: its marks must not be mistaken for no marks, and then be replaced
+    '''
     try:
-        return pd.read_excel(excel_file, sheet_name=sheet, index_col=None)
-    except Exception:
+        return gaitFunctions.readExcel(excel_file, sheet_name=sheet, index_col=None)
+    except (FileNotFoundError, ValueError):
         return None
 
 def loadFootData(excel_file, sheet):
@@ -135,7 +139,7 @@ def loadFootData(excel_file, sheet):
         feet[leg].sort()
     return feet
 
-def saveFootData(excel_file, sheet, feet, legs):
+def saveFootData(excel_file, sheet, feet, legs, attempts=6):
     keys, values = [], []
     for leg in legs:
         marks = feet.get(leg, [])
@@ -146,8 +150,10 @@ def saveFootData(excel_file, sheet, feet, legs):
         keys.extend([leg + '_down', leg + '_up'])
         values.extend([' '.join(str(t) for t in downs), ' '.join(str(t) for t in ups)])
     df = pd.DataFrame({'leg_state': keys, 'times': values})
-    with gaitFunctions.excelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+    with gaitFunctions.excelWriter(excel_file, attempts, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name=sheet)
+
+SAVE_ATTEMPTS = 3   # in the window, which waits meanwhile: 2 + 4 s, then it says that the marks are not saved yet
 
 CHECKS_SHEET = 'step_checks'  # flags marked as checked (k), so they don't come back
 
@@ -163,7 +169,7 @@ def loadAccepted(excel_file, sheet):
     df = df[df['bout'] == sheet]
     return [(str(leg), float(t), str(check)) for leg, t, check in zip(df['leg'], df['time'], df['check'])]
 
-def saveAccepted(excel_file, sheet, accepted):
+def saveAccepted(excel_file, sheet, accepted, attempts=6):
     ''' replace this bout's rows in the step_checks sheet (rows for other bouts are kept) '''
     df = loadSheet(excel_file, CHECKS_SHEET)
     if df is None or 'bout' not in df.columns:
@@ -172,7 +178,7 @@ def saveAccepted(excel_file, sheet, accepted):
     rows = pd.DataFrame([{'bout': sheet, 'leg': leg, 'time': t, 'check': check} for leg, t, check in accepted],
                         columns=['bout', 'leg', 'time', 'check'])
     df = rows if len(df) == 0 else (pd.concat([df, rows], ignore_index=True) if len(rows) else df)
-    with gaitFunctions.excelWriter(excel_file, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+    with gaitFunctions.excelWriter(excel_file, attempts, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
         df.to_excel(writer, index=False, sheet_name=CHECKS_SHEET)
 
 def chooseBout(path_stats, frame_times):
@@ -456,6 +462,8 @@ class FrameStepper:
         self.show_help = False
         self.message = ''
         self.unsaved = False
+        self.unsaved_checks = False
+        self.save_problem = ''   # why the marks could not be saved
         self.added = []                    # marks in the order they were added (for x)
         self.inserting = 0                 # marks still to make for a missed step (i): 2, 1 or 0
         self.outside = []                  # ends of the animal outside the video in this frame
@@ -653,7 +661,8 @@ class FrameStepper:
             self.message = 'nothing to check on this frame for ' + self.leg + ' (c goes to the next one)'
             return
         self.updateFlags()
-        saveAccepted(self.excel_file, self.sheet, self.accepted)
+        self.unsaved_checks = True
+        self.save()
 
     def flagFrame(self, flag):
         return self.frameOf(flag[1])
@@ -684,13 +693,32 @@ class FrameStepper:
             number, len(self.flags), leg, t, text)
 
     def save(self):
-        if not self.unsaved:
-            return
-        saveFootData(self.excel_file, self.sheet, self.feet, self.legs)
-        self.unsaved = False
+        '''
+        save the marks (and the flags marked as checked). Returns False if that is not possible now, e.g. because
+        OneDrive is busy: the window then stays open and says so, until saving works (save_problem)
+        '''
+        if not self.unsaved and not self.unsaved_checks:
+            return True
+        marks = self.unsaved
+        try:
+            if self.unsaved:
+                saveFootData(self.excel_file, self.sheet, self.feet, self.legs, attempts=SAVE_ATTEMPTS)
+                self.unsaved = False
+            if self.unsaved_checks:
+                saveAccepted(self.excel_file, self.sheet, self.accepted, attempts=SAVE_ATTEMPTS)
+                self.unsaved_checks = False
+        except Exception as problem:
+            print('\n!!! NOT SAVED YET: ' + type(problem).__name__ + ': ' + str(problem))
+            self.save_problem = 'NOT SAVED YET (' + type(problem).__name__ + '): OneDrive may be busy. Your marks are safe ' \
+                                'while this window is open: press s to try again'
+            return False
+        self.save_problem = ''
+        if not marks:
+            return True
         n = len(self.flags)
         self.message = 'saved' + ('  ({} thing{} to check: c jumps to {})'.format(
             n, 's' if n > 1 else '', 'them' if n > 1 else 'it') if n else '')
+        return True
 
     # ---- drawing
     def view(self):
@@ -743,9 +771,11 @@ class FrameStepper:
         if self.outside:
             message = ('the ' + ' and '.join(self.outside) + ' of the animal may be outside the video (grey) here'
                        + ('      ' + message if message else ''))
+        if self.save_problem:
+            message = self.save_problem
         for line in wrapText(message, width - 28, 0.8, 2)[:2]:
             y += 34
-            cv2.putText(banner, line, (14, y), FONT, 0.8, BLUE, 2, cv2.LINE_AA)
+            cv2.putText(banner, line, (14, y), FONT, 0.8, RED if self.save_problem else BLUE, 2, cv2.LINE_AA)
         return banner
 
     def drawHelp(self, picture, k=1):
@@ -907,9 +937,8 @@ class FrameStepper:
                     else:
                         self.goTo(self.position + 1)
                 continue
-            if self.onKey(key):
+            if self.onKey(key) and self.save():   # not saved: the window stays open
                 break
-        self.save()
         cv2.destroyAllWindows()
         cv2.waitKey(1)
         return self.feet
@@ -942,8 +971,8 @@ def existingSheet(excel_file, start, end, sheet):
     Returns (start, end, sheet).
     '''
     try:
-        names = pd.ExcelFile(excel_file).sheet_names
-    except Exception:
+        names = gaitFunctions.excelFile(excel_file).sheet_names
+    except (FileNotFoundError, ValueError):
         return start, end, sheet
     if sheet in names:
         return start, end, sheet

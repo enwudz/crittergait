@@ -237,7 +237,7 @@ def savedClips(movie_file, fps):
     if not os.path.exists(excel_file):
         return None
     try:
-        times = pd.read_excel(excel_file, sheet_name='clip times')
+        times = gaitFunctions.readExcel(excel_file, sheet_name='clip times')
     except Exception:
         return None
     clips = [[timeToFrame(s, fps), timeToFrame(e, fps)]

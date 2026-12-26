@@ -142,7 +142,7 @@ def check_excel(movie_file):
     else:
         print('Did not find ' + excel_file + ' ... making it now')
         setup_movie(movie_file)
-    info = pd.read_excel(excel_file, sheet_name = 'identity')
+    info = gaitFunctions.readExcel(excel_file, sheet_name = 'identity')
     fps = info[info['Parameter']=='fps']['Value'].values[0]
     return excel_file, fps
     
@@ -157,4 +157,4 @@ if __name__== "__main__":
         print('You selected ' + movie_file)
         main(movie_file)
     else:
-        exit('No movie file found')
+        sys.exit('No movie file found')

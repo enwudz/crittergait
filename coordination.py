@@ -949,12 +949,12 @@ def getCoordinatedLeg(special_leg, num_legs):
         try:
             coordinated_leg = coordinated_side + str(2)
         except:
-            exit('Cannot find a coordinated leg for ' + special_leg)
+            sys.exit('Cannot find a coordinated leg for ' + special_leg)
     else:
         try:
             coordinated_leg = coordinated_side + str(segment-1)
         except:
-            exit('Cannot find a coordinated leg for ' + special_leg)
+            sys.exit('Cannot find a coordinated leg for ' + special_leg)
 
     # print('coordinated leg is ' + coordinated_leg) testing
     return coordinated_leg

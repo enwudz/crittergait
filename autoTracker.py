@@ -84,7 +84,7 @@ def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
         initializeClip.main(movie_file)
 
     # is there already tracking data?
-    tracking_data = pd.read_excel(excel_filename, sheet_name='pathtracking')
+    tracking_data = gaitFunctions.readExcel(excel_filename, sheet_name='pathtracking')
     if 'xcoords' in tracking_data.columns:
         print('... looks like there is already tracking data for ' + movie_file)
         if redo == 'skip':
@@ -310,7 +310,7 @@ def continue_tracking():
     if selection == 's':
         return 'skip'
     elif selection != 'r':
-        exit('')
+        sys.exit('')
     return ''
 
 #### finding objects ##########################################################
@@ -776,7 +776,7 @@ def loadStopsTurns(excel_filename, times):
     or None if the path has not been analyzed
     '''
     try:
-        df = pd.read_excel(excel_filename, sheet_name='pathtracking')
+        df = gaitFunctions.readExcel(excel_filename, sheet_name='pathtracking')
         if 'stops' not in df.columns or 'turns' not in df.columns or len(df) != len(times):
             return None
         cruising = np.zeros(len(times), bool)
@@ -982,7 +982,7 @@ def getFrameCount(movie_file):
     """get the number of frames in a movie file (from the excel identity sheet if there)"""
     excel_filename = movie_file.split('.')[0] + '.xlsx'
     try:
-        info_df = pd.read_excel(excel_filename, sheet_name='identity', index_col=None)
+        info_df = gaitFunctions.readExcel(excel_filename, sheet_name='identity', index_col=None)
         info = dict(zip(info_df['Parameter'].values, info_df['Value'].values))
     except:
         import initializeClip

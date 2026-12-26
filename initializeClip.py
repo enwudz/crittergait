@@ -33,7 +33,7 @@ def main(movie_file, printme = True):
     # if there is a file, extract the info from the identity sheet
     if excel_file_exists:
         print('... found an excel file for this clip!')
-        df = pd.read_excel(excel_filename, sheet_name='identity', index_col=None)
+        df = gaitFunctions.readExcel(excel_filename, sheet_name='identity', index_col=None)
         info = dict(zip(df['Parameter'].values, df['Value'].values))
         
         if '#frames' not in info.keys():
@@ -346,7 +346,7 @@ if __name__== "__main__":
     if '.mov' in movie_file or '.mp4' in movie_file:
         main(movie_file)
     else:
-        exit('No movie file found')
+        sys.exit('No movie file found')
         
         
         

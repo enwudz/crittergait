@@ -24,6 +24,10 @@ Combine the data from every clip in this folder into one excel file,
     leg4_length      one row per clip: length of the rear legs at full stretch, without claws
                      (leg4Length.py. By hand: beyond crease, the one to compare taxa with.
                      Automatic: beyond trunk and beyond gap)
+    leg4_engagement  one row per tracked bout: are the rear legs used for walking, or do they float or drag
+                     (leg4Engagement.py)? Bouts where they are not used are left out of everything
+                     about the timing of the special legs (step_summaries, gait_summaries, coordination).
+                     Their rows in step_timing and gait_speeds say so in the column leg4_engaged
     leg4_summaries   one row per individual: the mean of its clips for each leg, then of the two legs
 
 It also saves one picture of each individual that has none yet, in critter_portraits/
@@ -45,7 +49,9 @@ import warnings
 from collections import defaultdict
 import numpy as np
 import pandas as pd
+import clipSummary
 import gaitFunctions
+import leg4Engagement
 
 STEP_PARAMETERS = [('Stance duration', 'stance'), ('Swing duration', 'swing'),
                    ('Gait cycle', 'gait'), ('Duty factor', 'duty')]
@@ -200,6 +206,8 @@ def addSteps(pool, uid, steps, coordinated_legs, special_legs):
     cruising = steps[steps['cruising_during_step'] == True]
     for group, legs in [('coordinated', coordinated_legs), ('special', special_legs)]:
         legsteps = cruising[cruising['legID'].isin(legs)]
+        if group == 'special':
+            legsteps = legsteps[legsteps['leg4_engaged']]
         for name, column in STEP_PARAMETERS + [('pixels per step', 'distance_during_step')]:
             pool.add(uid, column + ' ' + group, legsteps[column].values)
 
@@ -240,8 +248,10 @@ def addGaits(pool, uid, gaits):
     '''
     gaits = gaits[gaits['cruising']]
     pool.add(uid, 'gait frames', len(gaits))
+    pool.add(uid, 'special gait frames', np.count_nonzero(gaits['leg4_engaged']))
     for column_name, (column, style) in GAIT_STYLES.items():
-        pool.add(uid, column_name, np.count_nonzero(gaits[column].values == style) if column in gaits.columns else 0)
+        used = gaits[gaits['leg4_engaged']] if column == 'special_icps' else gaits
+        pool.add(uid, column_name, np.count_nonzero(used[column].values == style) if column in gaits.columns else 0)
     for icp, name in COORDINATION:
         if icp + '_coordination' in gaits.columns:
             for key in ['coordination', 'speed']:
@@ -317,7 +327,8 @@ def pathSummaries(pool):
               str(np.round(0.8 * speed, 4)) + '\n')
     return df
 
-def stepSummaries(pool, step_timing):
+def stepSummaries(pool, step_timing, not_engaged):
+    ''' not_engaged: {individual: % of its tracked time with leg 4 not engaged} (leg4Engagement) '''
     ids = pool.ids('stance coordinated')
     rows = []
     for uid in ids:
@@ -340,6 +351,7 @@ def stepSummaries(pool, step_timing):
             of_animal = (step_timing['uniq_id'] == uid) & (step_timing['cruising_during_step'] == True)
             ratios = step_timing.loc[of_animal, 'mcl_LR_ratio'].values.astype(float)
             row['Abs MCL Ratio per L3'] = quietMean(np.abs(ratios), nan=True)
+        row['% of tracked time leg 4 not engaged'] = not_engaged.get(uid, np.nan)
         rows.append(row)
     return pd.concat([pd.DataFrame(idColumns(ids, with_date=False)), pd.DataFrame(rows)], axis=1)
 
@@ -349,8 +361,9 @@ def gaitSummaries(pool):
     for uid in ids:
         frames = pool.sum(uid, 'gait frames')
         row = {'Number of frames': frames}
-        for column_name in GAIT_STYLES:
-            row[column_name] = ratio(100 * pool.sum(uid, column_name), frames)
+        for column_name, (column, style) in GAIT_STYLES.items():
+            row[column_name] = ratio(100 * pool.sum(uid, column_name),
+                                     pool.sum(uid, 'special gait frames') if column == 'special_icps' else frames)
         rows.append(row)
     df = pd.concat([pd.DataFrame(idColumns(ids)), pd.DataFrame(rows)], axis=1)
     for icp, name in COORDINATION:  # coordination strength, if any clip has it
@@ -381,6 +394,15 @@ def addCLR(gait_summaries):
             gait_summaries['CLR ' + style + ' (' + label + ' legs)'] = clr[:, i]
     return gait_summaries
 
+def isOutOfDate(movie):
+    ''' did the step marks change after the steps of this clip were analyzed? '''
+    summary = clipSummary.get(movie)
+    if summary is None or summary['timing'] is None:
+        return False
+    skipped = gaitFunctions.skippedStepBouts(movie)
+    used = [sheet for sheet in summary['marks'] if sheet not in skipped]
+    return len(used) > 0 and not clipSummary.analysisIsCurrent(summary, used)
+
 #### main ####################################################################
 
 def main(saveExcel=True, portraits=True):
@@ -393,11 +415,26 @@ def main(saveExcel=True, portraits=True):
     print('\nSpecies (from the first clip): ' + species + ', so the coordinated legs are treated as ' +
           gaitFunctions.getICPgroup(len(coordinated_legs)) + '\n')
 
+    # steps that were analyzed before their marks changed
+    old = [movie for movie, excel in clips if isOutOfDate(movie)]
+    if old:
+        print('!!! The step marks of these ' + str(len(old)) + ' clips changed after their steps were analyzed. '
+              'Run trackBatch step 10 (n), then combine again:\n    ' + '\n    '.join(old) + '\n')
+
+    identities = {movie: clipIdentity(movie, excel) for movie, excel in clips}
+
+    # bouts where the rear legs are not used for walking
+    engagement = leg4Engagement.boutTable([movie for movie, excel in clips],
+                                          {movie: identities[movie]['uniq_id'] for movie, excel in clips}) if special_legs else []
+    if engagement:
+        leg4Engagement.printTable(engagement)
+        print()
+
     pool = Pool()
     step_frames, gait_frames, leg_clips, portrait_clips = [], [], [], []
     for movie, excel in clips:
         print('**** ' + movie)
-        identity = clipIdentity(movie, excel)
+        identity = identities[movie]
         uid = identity['uniq_id']
         leg_clips.append((identity['clip'], uid, excel))
         portrait_clips.append((movie, uid))
@@ -419,6 +456,15 @@ def main(saveExcel=True, portraits=True):
                 steps = withoutSkipped(steps, skipped, 'DownTime')
                 gaits = withoutSkipped(gaits, skipped, 'frametimes')
 
+        # leave out the special legs in bouts where they are not engaged
+        idle = [row for row in engagement if row['clip'] == identity['clip'] and row['leg 4'] in leg4Engagement.NOT_ENGAGED]
+        if steps is not None:
+            steps = steps.copy()
+            steps['leg4_engaged'] = ~leg4Engagement.inside(steps['DownTime'], idle)
+        if gaits is not None:
+            gaits = gaits.copy()
+            gaits['leg4_engaged'] = ~leg4Engagement.inside(gaits['frametimes'], idle)
+
         if steps is not None:
             step_frames.append(labelled(steps, identity))
             addSteps(pool, uid, steps, coordinated_legs, special_legs)
@@ -432,7 +478,7 @@ def main(saveExcel=True, portraits=True):
     step_timing = pd.concat(step_frames) if step_frames else pd.DataFrame()
     gait_speeds = pd.concat(gait_frames) if gait_frames else pd.DataFrame()
     path_summaries = pathSummaries(pool)
-    step_summaries = stepSummaries(pool, step_timing)
+    step_summaries = stepSummaries(pool, step_timing, leg4Engagement.notEngagedShare(engagement))
     gait_summaries = gaitSummaries(pool)
 
     # how consistently the legs are coordinated, for each individual
@@ -484,7 +530,7 @@ def main(saveExcel=True, portraits=True):
         with gaitFunctions.excelWriter(out_file, engine='openpyxl') as writer:
             for sheet, df in [('path_summaries', path_summaries), ('step_timing', step_timing),
                               ('step_summaries', step_summaries), ('gait_summaries', gait_summaries),
-                              ('gait_speeds', gait_speeds), ('coordination', coordination),
+                              ('gait_speeds', gait_speeds), ('coordination', coordination), ('leg4_engagement', pd.DataFrame(engagement)),
                               ('leg_measures', leg_measures), ('leg_summaries', leg_summaries),
                               ('leg4_length', leg4_length), ('leg4_summaries', leg4_summaries)]:
                 if len(df):

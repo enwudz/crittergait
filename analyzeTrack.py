@@ -555,7 +555,7 @@ def movingSpeeds(movie_file):
     the number of frames, and the total distance moved (body lengths, along the smoothed path)
     '''
     excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
-    df = pd.read_excel(excel_file, sheet_name='pathtracking')
+    df = gaitFunctions.readExcel(excel_file, sheet_name='pathtracking')
     body_length = np.median(df['lengths'].values)
     try:  # the body length analyzeTrack used (the manual one, if measured)
         saved = float(gaitFunctions.loadPathStats(movie_file).get('body length (pixels)', np.nan))
@@ -577,7 +577,7 @@ def walkingSpeeds(movie_file, window=1.0, floor=0.02):
     tracking noise). An individual's walking speed = the median of these over all its clips.
     '''
     excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
-    df = pd.read_excel(excel_file, sheet_name='pathtracking')
+    df = gaitFunctions.readExcel(excel_file, sheet_name='pathtracking')
     if gaitFunctions.isMotionless(df) or len(df) < 2:
         return np.array([])
     if str(gaitFunctions.loadPathStats(movie_file).get('tracking warning', '') or '').strip() not in ['', 'nan']:
@@ -606,7 +606,7 @@ def trackedClips(folder='.'):
     for movie in sorted(glob.glob(os.path.join(folder, '*.mp4')) + glob.glob(os.path.join(folder, '*.mov'))):
         excel_file = os.path.splitext(movie)[0] + '.xlsx'
         try:
-            if 'xcoords' in pd.read_excel(excel_file, sheet_name='pathtracking', nrows=0).columns:
+            if 'xcoords' in gaitFunctions.readExcel(excel_file, sheet_name='pathtracking', nrows=0).columns:
                 clips.append(os.path.normpath(movie))
         except Exception:
             pass

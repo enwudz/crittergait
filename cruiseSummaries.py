@@ -82,6 +82,8 @@ import sys
 
 import numpy as np
 
+import clipSummary
+
 ## PARAMETERS TO ADJUST
 MIN_STRIDES = 18   # completed steps during cruising: the least that is enough for an animal ...
 MAX_STRIDES = 20   # ... and the amount to aim for, when the cruising is there (Dec 13 2026: 20 for all taxa, from 5+ pieces of ~10 s)
@@ -125,96 +127,67 @@ def sheetRange(sheet):
     match = re.search(r'steptracking_(\d+)-(\d+)', sheet)
     return (int(match.group(1)), int(match.group(2))) if match else None
 
-_clip_cache = {}
-
 def readClip(movie_file):
-    ''' readExcel, but only reads the excel file again if it has changed '''
-    excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
-    if not os.path.exists(excel_file):
+    ''' what we need from a clip's excel file (clipInfo), or None. The file is only read again if it has changed '''
+    summary = clipSummary.get(movie_file)
+    if summary is None or summary['info'] is None:
         return None
-    mtime = os.path.getmtime(excel_file)
-    if _clip_cache.get(movie_file, (None,))[0] != mtime:
-        _clip_cache[movie_file] = (mtime, readExcel(movie_file))
-    return _clip_cache[movie_file][1]
+    return dict(summary['info'], clip=movie_file)
 
-def readExcel(movie_file):
+def clipInfo(movie_file, book, path_stats, marks):
     '''
-    what we need from a clip's excel file:
     {'clip', 'individual', 'bouts': [(start, end)], 'sheets': {sheet: legs marked}, 'num_legs',
      'auto': [steptracking sheet names of the bouts tracked by autoStepper],
      'checked': does it have automatic marks that were checked (stepChecker),
      'steps': {sheet: {leg: completed cruising steps}} for legs 1-3, 'times', 'speeds' (body lengths / sec in each frame, from the pathtracking sheet)}
     or None if the clip has no path_stats sheet (not analyzed yet)
+    book: the clip's excel file (clipSummary.openBook), path_stats: {parameter: value}, marks: {sheet: {'L1_down': [times], ...}}
     '''
-    import openpyxl
-    excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
-    if not os.path.exists(excel_file):
+    if 'path_stats' not in book.sheetnames:
         return None
+    bouts = []
+    for bout in str(path_stats.get('cruise bout timing') or '').split(';'):
+        try:
+            start, end = [float(x) for x in bout.strip().split('-')]
+            bouts.append((start, end))
+        except ValueError:
+            pass
     try:
-        wb = openpyxl.load_workbook(excel_file, read_only=True)
-    except Exception:
-        return None
-    try:
-        if 'path_stats' not in wb.sheetnames:
-            return None
-        path_stats = {row[0]: row[1] for row in wb['path_stats'].iter_rows(min_row=2, values_only=True) if row and len(row) > 1}
-        bouts = []
-        for bout in str(path_stats.get('cruise bout timing') or '').split(';'):
-            try:
-                start, end = [float(x) for x in bout.strip().split('-')]
-                bouts.append((start, end))
-            except ValueError:
-                pass
+        num_legs = int(float(clipSummary.pairs(book, 'identity').get('num_legs'))) or 8
+    except (TypeError, ValueError):
         num_legs = 8
-        if 'identity' in wb.sheetnames:
-            for row in wb['identity'].iter_rows(min_row=2, values_only=True):
-                if row and row[0] == 'num_legs':
-                    try:
-                        num_legs = int(float(row[1])) or 8
-                    except (TypeError, ValueError):
-                        pass
-        times, speeds, moving = np.array([]), np.array([]), np.array([], dtype=bool)
-        if 'pathtracking' in wb.sheetnames:
-            rows = wb['pathtracking'].iter_rows(values_only=True)
-            header = list(next(rows, []))
-            if all(c in header for c in ['times', 'speed', 'lengths']):
-                columns = [header.index(c) for c in ['times', 'speed', 'lengths']]
-                columns.append(header.index('stops') if 'stops' in header else None)
-                data = np.array([[toFloat(r[c]) if c is not None and c < len(r) else 0 for c in columns]
-                                 for r in rows if r])
-                if len(data) > 0:
-                    body_length = np.nanmedian(data[:, 2])
-                    times = data[:, 0]
-                    speeds = data[:, 1] / body_length if body_length > 0 else np.full(len(data), np.nan)
-                    # moving = not stopped (the last frame has no speed), as in analyzeTrack.movingSpeeds
-                    moving = data[:, 3] == 0
-                    moving[-1] = False
-        sheets, step_periods, steps = {}, [], {}
-        auto = [s.replace(AUTO_PREFIX, 'steptracking_') for s in wb.sheetnames if s.startswith(AUTO_PREFIX)]
-        checked = any(s in wb.sheetnames for s in ['step_source', RANDOM_SHEET])
-        for sheet in wb.sheetnames:
-            if sheetRange(sheet) is None:
-                continue
-            legs, marks = set(), {}
-            for row in wb[sheet].iter_rows(min_row=2, values_only=True):
-                if row and row[0] and len(row) > 1 and row[1] not in (None, ''):
-                    leg_state = str(row[0])
-                    legs.add(leg_state.split('_')[0])
-                    marks[leg_state] = sorted(x for x in (toFloat(v) for v in str(row[1]).split()) if np.isfinite(x))
-                    if leg_state.endswith('_down') and leg_state[1:2] in ['1', '2', '3']:
-                        downs = marks[leg_state]
-                        # only strides inside a cruise bout
-                        step_periods.extend(b - a for a, b in zip(downs, downs[1:])
-                                            if any(s - 1e-3 <= a and b <= e + 1e-3 for s, e in bouts))
-            sheets[sheet] = len(legs)
-            steps[sheet] = {leg: completedSteps(marks.get(leg + '_down', []), marks.get(leg + '_up', []), bouts)
-                            for leg in WAVE_LEGS}
-    finally:
-        wb.close()
+    times, speeds, moving = np.array([]), np.array([]), np.array([], dtype=bool)
+    if 'pathtracking' in book.sheetnames:
+        rows = book.rows('pathtracking')
+        header = list(rows[0]) if rows else []
+        if all(c in header for c in ['times', 'speed', 'lengths']):
+            columns = [header.index(c) for c in ['times', 'speed', 'lengths']]
+            columns.append(header.index('stops') if 'stops' in header else None)
+            data = np.array([[toFloat(r[c]) if c is not None and c < len(r) else 0 for c in columns] for r in rows[1:] if r])
+            if len(data) > 0:
+                body_length = np.nanmedian(data[:, 2])
+                times = data[:, 0]
+                speeds = data[:, 1] / body_length if body_length > 0 else np.full(len(data), np.nan)
+                # moving = not stopped (the last frame has no speed), as in analyzeTrack.movingSpeeds
+                moving = data[:, 3] == 0
+                moving[-1] = False
+    sheets, step_periods, steps = {}, [], {}
+    for sheet in book.sheetnames:
+        if sheetRange(sheet) is None:
+            continue
+        for leg_state, downs in marks[sheet].items():
+            if leg_state.endswith('_down') and leg_state[1:2] in ['1', '2', '3']:
+                # only strides inside a cruise bout
+                step_periods.extend(b - a for a, b in zip(downs, downs[1:])
+                                    if any(s - 1e-3 <= a and b <= e + 1e-3 for s, e in bouts))
+        sheets[sheet] = len(set(leg_state.split('_')[0] for leg_state, found in marks[sheet].items() if found))
+        steps[sheet] = {leg: completedSteps(marks[sheet].get(leg + '_down', []), marks[sheet].get(leg + '_up', []), bouts)
+                        for leg in WAVE_LEGS}
     return {'clip': movie_file, 'individual': individualID(movie_file), 'bouts': bouts,
             'sheets': sheets, 'num_legs': num_legs, 'times': times, 'speeds': speeds, 'moving': moving,
             'step_periods': np.array(step_periods, dtype=float), 'steps': steps,
-            'auto': auto, 'checked': checked}
+            'auto': [s.replace(AUTO_PREFIX, 'steptracking_') for s in book.sheetnames if s.startswith(AUTO_PREFIX)],
+            'checked': any(s in book.sheetnames for s in ['step_source', RANDOM_SHEET])}
 
 def autoWaiting(info):
     '''
@@ -667,7 +640,17 @@ def planAnimals(file_name=PLAN_FILE):
 def skippedBouts(file_name=PLAN_FILE):
     return {(row['clip'], round(row['start'], 3)) for row in loadPlan(file_name) if row['status'] == 'skipped'}
 
+_skipped_cache = {}
+
 def skippedSheets(file_name=PLAN_FILE):
+    ''' (clip, sheet) of the skipped bouts in the plan; read again only when the plan changes '''
+    path = os.path.abspath(file_name)
+    changed = os.stat(path).st_mtime_ns if os.path.exists(path) else None
+    if _skipped_cache.get(path, (0,))[0] != changed:
+        _skipped_cache[path] = (changed, readSkippedSheets(file_name) if changed else set())
+    return _skipped_cache[path][1]
+
+def readSkippedSheets(file_name=PLAN_FILE):
     ''' (clip, sheet) of skipped bouts that have a steptracking sheet '''
     return {(row['clip'], row['sheet']) for row in loadPlan(file_name)
             if row['status'] == 'skipped' and row.get('sheet')}

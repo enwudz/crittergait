@@ -157,4 +157,4 @@ if __name__== "__main__":
     if 0 < duty <= 1:
         main(duty, chart_type=chart_type)
     else:
-        exit('\nInvalid duty factor: ' + str(duty))
+        sys.exit('\nInvalid duty factor: ' + str(duty))

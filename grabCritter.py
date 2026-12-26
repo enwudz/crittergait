@@ -374,7 +374,7 @@ def halfwaypoint(point1,point2):
 def nobackground(movie_stem):
     print('\nCould not find background image for ' + movie_stem)
     print('Track the movie first, if you want to grab the critter only')
-    exit()
+    sys.exit()
 
 if __name__== "__main__":
     

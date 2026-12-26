@@ -103,7 +103,7 @@ ARROWS = {'left': [63234, 65361, 2424832], 'right': [63235, 65363, 2555904]}
 
 def stepSheets(excel_file):
     try:
-        return sorted(s for s in pd.ExcelFile(excel_file).sheet_names if s.startswith('steptracking'))
+        return sorted(s for s in gaitFunctions.excelFile(excel_file).sheet_names if s.startswith('steptracking'))
     except Exception:
         return []
 
@@ -437,7 +437,7 @@ def isMeasure(name):
 def existingFrames(excel_file):
     ''' [[(measure, value)] for each frame] already in the clip's leg_measures sheet '''
     try:
-        df = pd.read_excel(excel_file, sheet_name=SHEET)
+        df = gaitFunctions.readExcel(excel_file, sheet_name=SHEET)
     except Exception:
         return []
     df = df[df['measure'] != 'frames measured']
@@ -459,7 +459,7 @@ def save(movie_file, excel_file, stepper, path_stats, pathtracking, add=False):
     os.makedirs(FOLDER, exist_ok=True)
     before = existingFrames(excel_file) if add else []
     if before:
-        pd.read_excel(excel_file, sheet_name=SHEET).to_csv(os.path.join(
+        gaitFunctions.readExcel(excel_file, sheet_name=SHEET).to_csv(os.path.join(
             FOLDER, '{}_leg_measures_before_add_{}.csv'.format(stem, pd.Timestamp.now().strftime('%Y%m%d_%H%M'))),
             index=False)
         names = [name for name, _ in frames[0]]
@@ -490,7 +490,7 @@ def save(movie_file, excel_file, stepper, path_stats, pathtracking, add=False):
 
 def measured(excel_file):
     try:
-        return SHEET in pd.ExcelFile(excel_file).sheet_names
+        return SHEET in gaitFunctions.excelFile(excel_file).sheet_names
     except Exception:
         return False
 
@@ -531,9 +531,9 @@ MIN_ANIMALS = 5            # ... with at least this many animals measured
 def readMeasures(excel_file):
     ''' {measure: value} from a clip's leg_measures sheet, or None '''
     try:
-        if SHEET not in pd.ExcelFile(excel_file).sheet_names:
+        if SHEET not in gaitFunctions.excelFile(excel_file).sheet_names:
             return None
-        df = pd.read_excel(excel_file, sheet_name=SHEET)
+        df = gaitFunctions.readExcel(excel_file, sheet_name=SHEET)
     except Exception:
         return None
     def value(v):
@@ -652,7 +652,7 @@ def setAsideOld(movie_file, excel_file, label='before_redo'):
     tag = label + '_' + pd.Timestamp.now().strftime('%Y%m%d_%H%M')
     os.makedirs(FOLDER, exist_ok=True)
     if measured(excel_file):
-        pd.read_excel(excel_file, sheet_name=SHEET).to_csv(
+        gaitFunctions.readExcel(excel_file, sheet_name=SHEET).to_csv(
             os.path.join(FOLDER, '{}_leg_measures_{}.csv'.format(stem, tag)), index=False)
     for picture in glob.glob(os.path.join(FOLDER, glob.escape(stem) + '_legs*.png')):
         name = os.path.basename(picture)
@@ -732,7 +732,7 @@ def summary(file_name='leg_measures.csv'):
     for excel_file in sorted(glob.glob('*.xlsx')):
         if not measured(excel_file):
             continue
-        df = pd.read_excel(excel_file, sheet_name=SHEET)
+        df = gaitFunctions.readExcel(excel_file, sheet_name=SHEET)
         row = {'clip': os.path.splitext(excel_file)[0]}
         row['individual'] = row['clip'].split('_')[0]
         row.update(dict(zip(df.measure, df.value)))

@@ -59,7 +59,7 @@ def main(excel_file_1=None, excel_file_2=None):
 
 def stepTrackingSheet(files):
     ''' the steptracking sheet to compare (asks if both files have more than one) '''
-    sheets = [set(s for s in pd.ExcelFile(f).sheet_names if s.startswith('steptracking')) for f in files]
+    sheets = [set(s for s in gaitFunctions.excelFile(f).sheet_names if s.startswith('steptracking')) for f in files]
     common = sorted(sheets[0] & sheets[1])
     if not common:
         sys.exit('These files have no steptracking sheet with the same name: ' +

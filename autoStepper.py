@@ -15,21 +15,32 @@ been checked and approved with stepChecker.py (step k in trackBatch):
     auto_bouts                start and end of each bout, and when it was tracked
 A bout that already has marks made by hand is left alone.
 
-Needs the clip's tracked path (autoTracker, analyzeTrack), and autoStepper_model.npz next to this script.
+Needs the clip's tracked path (autoTracker, analyzeTrack), and the autoStepper_model files next to this script.
+
+Each species has a row in SPECIES (below): which version of the tracker, how it does the rear legs, and which
+marks to check. A species without a row is not tracked: hand-track three animals (slow, medium, fast) first,
+test the tracker on them, then add its row. The species comes from the clip's identity sheet; if that says
+only 'tardigrade' or 'unknown', from tracker_species.txt in the clip's folder, or else from the folder's name.
 
 How it works: remove the background, turn the animal head-right, straighten its bend along the
 midline and scale it to body length. A small neural network then reads each side of the body (right side
 mirrored) and gives, for every frame, the chance that each leg is on the ground. Downs and ups are where
 that chance switches. It learned from hand-tracked H. exemplaris, Milnesium, Ramazzottius b1 and
-Pseudechiniscus, filmed at 22 frames per second.
+Pseudechiniscus, filmed at 22 frames per second; Minibiotus has its own version, which also learned from Minibiotus.
+
+Rear legs with the separate leg 4 model (Minibiotus): it sees only the rear end, enlarged, with the frames
+just before and after drawn in the same place, so that a claw that is planted stays still. Its chance of
+stance is averaged with that of the tracker for all legs.
 
 Each mark, and each stretch between marks, also gets a doubt score: the chance that the mark is more than
 2 frames off, or that a step was missed there, learned by comparing the tracker with marks made by hand in
-animals it had not seen. Those at DOUBT or above go on the list to check.
+animals it had not seen. Those at or above the cutoff of the species ('doubt' in SPECIES) go on the
+list to check.
 
 The rear legs (leg 4) of Milnesium are not reliable, so they are left out: track those by hand (frameStepper).
 """
 
+import collections
 import datetime
 import os
 import sys
@@ -42,11 +53,72 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter1d
 import cruiseSummaries
 import gaitFunctions
 
-MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'autoStepper_model.npz')
+HERE = os.path.dirname(os.path.abspath(__file__))
 VERSION = 'autoStepper 3'
 
-DOUBT = 0.073         # check marks and gaps with at least this doubt score (Dec 2026: about 10% of the marks,
-                      # which is enough for 97-98% within 2 frames in all taxa but Pseudechiniscus)
+#### the settings of each species ############################################
+# To add a species: hand-track 3 animals, test, then add a row (and its model file, if it has its own).
+
+GENERAL, MINIBIOTUS, LEG4 = [os.path.join(HERE, 'autoStepper_model' + name + '.npz') for name in ['', '_minibiotus', '_leg4']]
+
+Settings = collections.namedtuple('Settings', [
+    'names',         # words that the species (or folder) name starts with or contains, in small letters
+    'version',       # what is saved as 'tracked by'
+    'model',         # the tracker for all legs
+    'switch_cost',   # cost of each change between stance and swing: higher = fewer short steps
+    'doubt',         # check marks and gaps with at least this doubt score. 0.073: about 10% of the marks (Dec 2026),
+                     # which is enough for 97-98% within 2 frames in all taxa but Pseudechiniscus
+    'doubt_group',   # the group that the doubt score knows this species as
+    'leg4',          # 'same' = with the tracker for all legs, 'by hand' = left out, or the file of the leg 4 model
+    'leg4_switch_cost',
+    'leg4_doubt',
+    'timing_checks'],   # legs 1-3: also check marks that may only be a few frames off (True), or only where a step may be
+                        # missing or extra (False)? In 59 checked Minibiotus bouts (Dec 26 2026), 281 of 610 checks were of
+                        # the first kind: 221 marks were right, 59 were moved by 1 or 2 frames, 1 by 3 frames
+    defaults=[True])
+
+SPECIES = {
+    'H. exemplaris':   Settings(['exemplaris'], VERSION, GENERAL, 3., .073, 'H. exemplaris', 'same', 3., .073),
+    'Milnesium':       Settings(['milnesium'], VERSION, GENERAL, 3., .073, 'Milnesium', 'by hand', None, None),
+    'Ramazzottius':    Settings(['ramazzottius'], VERSION, GENERAL, 3., .073, 'Ramazzottius b1', 'same', 3., .073),
+    'Pseudechiniscus': Settings(['pseudechiniscus'], VERSION, GENERAL, 3., .073, 'Pseudechiniscus', 'same', 3., .073),
+    # the doubt score has not learned from Minibiotus: scored like H. exemplaris (tested Dec 25 2026)
+    'Minibiotus':      Settings(['minibiotus'], VERSION + ' Minibiotus 1 + leg 4 model 1', MINIBIOTUS, 1., .073,
+                                'H. exemplaris', LEG4, .25, .15),
+}
+SPECIES_FILE = 'tracker_species.txt'   # one line: the species of the clips in this folder, for clips labelled 'tardigrade'
+NOT_A_SPECIES = ['', 'nan', 'none', 'unknown', 'tardigrade']   # species in the identity sheet that say nothing
+
+class NoSettings(Exception):
+    ''' this species has no row in SPECIES '''
+
+def speciesName(movie_file, species=''):
+    ''' the species as it is called in the identity sheet, or in SPECIES_FILE, or the name of the clip's folder '''
+    if str(species).strip().lower() not in NOT_A_SPECIES:
+        return str(species).strip()
+    folder = os.path.dirname(os.path.abspath(movie_file))
+    if os.path.exists(os.path.join(folder, SPECIES_FILE)):
+        with open(os.path.join(folder, SPECIES_FILE)) as f:
+            name = f.read().strip()
+        if name:
+            return name
+    return os.path.basename(folder)
+
+def rowOf(name):
+    ''' the row of SPECIES for this species or folder name, or None '''
+    words = name.lower().replace('_', ' ').split()
+    rows = [row for row, settings in SPECIES.items() if any(word in settings.names for word in words)]
+    return rows[0] if len(rows) == 1 else None
+
+def settingsFor(movie_file, species=''):
+    ''' (row, Settings) for this clip. NoSettings if its species has no row: never track with the wrong settings '''
+    name = speciesName(movie_file, species)
+    row = rowOf(name)
+    if row is None:
+        raise NoSettings('no automatic tracking for "{}": it has no row in the settings table (SPECIES in autoStepper.py), '
+                         'which has {}'.format(name, ', '.join(SPECIES)))
+    return row, SPECIES[row]
+
 MARKS_PER_SPOT = 80   # also check one mark picked at random for every this many marks (at least one per bout)
 SAME_LOOK = 8         # doubtful places this many frames apart or closer, in the same leg, are one check
 TRAINED_FPS = 22
@@ -85,7 +157,7 @@ def readInfo(movie_file):
     excel_exists, excel_file = gaitFunctions.checkForExcel(movie_file)
     if not excel_exists:
         return None
-    sheets = pd.read_excel(excel_file, sheet_name=None)
+    sheets = gaitFunctions.readExcel(excel_file, sheet_name=None)
     if not {'pathtracking', 'path_stats'} <= set(sheets) or 'xcoords' not in sheets['pathtracking'].columns:
         return None
     two = lambda name: dict(zip(sheets[name].iloc[:, 0], sheets[name].iloc[:, 1])) if name in sheets else {}
@@ -110,8 +182,13 @@ def background(movie, n=36):
     return cv2.GaussianBlur(bg, (0, 0), 1)
 
 
-def head_right(movie, info, bg, a, b):
-    """Frames a..b: background removed, animal centred, head to the right, 160 px per body length."""
+Pose = collections.namedtuple('Pose', 'crops centers angle zoom gain length')
+
+def head_right(movie, info, bg, a, b, with_pose=False):
+    """
+    Frames a..b: background removed, animal centred, head to the right, 160 px per body length.
+    Returns the pictures and the speed in body lengths per frame (and, for rear_view, where they came from)
+    """
     BLx, fps, half = info['BL'], info['fps'], int(1.15 * info['BL'])
     xy = _fill(np.c_[info['x'], info['y']]); cap = cv2.VideoCapture(movie); keep = []; i = 0
     while i <= b and cap.grab():
@@ -150,11 +227,12 @@ def head_right(movie, info, bg, a, b):
         X, Y = cs[t, 0] - x0, cs[t, 1] - y0; ca, sa = np.cos(ang[t]) * z, np.sin(ang[t]) * z
         M = np.float32([[ca, sa, LW / 2 - ca * X - sa * Y], [-sa, ca, WW / 2 + sa * X - ca * Y]])
         B[t] = np.clip(cv2.warpAffine(c.astype(np.float32) * gain, M, (LW, WW), flags=cv2.INTER_AREA if z < 1 else cv2.INTER_LINEAR), 0, 255)
-    return B, np.hypot(*np.gradient(cs, axis=0).T) / BL          # pictures, speed in body lengths per frame
+    speed = np.hypot(*np.gradient(cs, axis=0).T) / BL
+    return (B, speed, Pose(keep, cs, ang, z, gain, BL)) if with_pose else (B, speed)
 
 
-def straighten(B, fps):
-    """(T, 2 sides, 44, 152): distance along the body x distance from the midline; side 0 = left."""
+def midline(B, fps):
+    """the midline of the body in each picture: a curve (4 numbers), and where it ends at the rear and the head"""
     T, W, Lw = B.shape; K, E = np.full((T, 4), np.nan), np.full((T, 2), np.nan)
     for t in range(T):
         m = cv2.morphologyEx((cv2.GaussianBlur(B[t], (0, 0), 2.) > 45).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
@@ -171,6 +249,12 @@ def straighten(B, fps):
         yc = (o * np.arange(W)[:, None]).sum(0)[cols] / a[cols]
         K[t] = np.polyfit((cols - Lw / 2) / 80., yc - W / 2, 3, w=np.sqrt(a[cols])); E[t] = cols[0], cols[-1]
     s = max(1, .12 * fps); K = gaussian_filter1d(_fill(K), s, axis=0, mode='nearest'); E = gaussian_filter1d(_fill(E), 2 * s, axis=0, mode='nearest')
+    return K, E
+
+
+def straighten(B, fps, line=None):
+    """(T, 2 sides, 44, 152): distance along the body x distance from the midline; side 0 = left."""
+    T, W, Lw = B.shape; K, E = line or midline(B, fps)
     x = np.linspace(-20, Lw + 20, 560); u = (x - Lw / 2) / 80.; A = []
     for t in range(T):
         uc = np.clip(u, (E[t, 0] - Lw / 2) / 80., (E[t, 1] - Lw / 2) / 80.)
@@ -183,6 +267,33 @@ def straighten(B, fps):
         for side, sg in ((0, -1), (1, 1)):
             out[t, side] = cv2.remap(B[t], (mx[None] - sg * ty[None] * r[:, None]).astype(np.float32),
                                      (my[None] + sg * tx[None] * r[:, None]).astype(np.float32), cv2.INTER_LINEAR)
+    return out
+
+
+REAR_ZOOM, REAR, REAR_CUT, AROUND = 320., 96, 8, 3   # px per body length, size of the view, cut off each side, frames before and after
+
+def rear_view(pose, line):
+    """
+    (T, 2 sides, 7, 80, 80): the rear end, on each side, 7 frames for each frame t (t - 3 to t + 3), all drawn
+    where frame t puts them, so a foot on the ground stays still. The left side is mirrored.
+    """
+    K, E = line; T = len(pose.crops); R = np.empty((T, 3))
+    for t in range(T):                                       # the rear end in the movie, and which way it points
+        u = (E[t, 0] - LW / 2) / 80.; y = np.polyval(K[t], u); u2 = u + .2 * PX / 80.; y2 = np.polyval(K[t], u2)
+        p = np.array([u * 80, y]) / pose.zoom; ca, sa = np.cos(pose.angle[t]), np.sin(pose.angle[t])
+        R[t] = (pose.centers[t, 0] + ca * p[0] - sa * p[1], pose.centers[t, 1] + sa * p[0] + ca * p[1],
+                pose.angle[t] + np.arctan2(y2 - y, (u2 - u) * 80))
+    z, n = REAR_ZOOM / pose.length, REAR - 2 * REAR_CUT; out = np.empty((T, 2, 2 * AROUND + 1, n, n), np.uint8)
+    for j, (c, x0, y0) in enumerate(pose.crops):
+        c = c.astype(np.float32) * pose.gain
+        for t in range(max(0, j - AROUND), min(T, j + AROUND + 1)):
+            ca, sa = np.cos(R[t, 2]) * z, np.sin(R[t, 2]) * z; X, Y = R[t, 0] - x0, R[t, 1] - y0
+            places = [i for i in range(-AROUND, AROUND + 1) if min(max(t + i, 0), T - 1) == j]
+            for side, sg in ((0, -1), (1, 1)):
+                M = np.float32([[ca, sa, .17 * REAR_ZOOM - ca * X - sa * Y], [-sa * sg, ca * sg, .10 * REAR_ZOOM + sg * (sa * X - ca * Y)]])
+                q = np.clip(cv2.warpAffine(c, M, (REAR, REAR), flags=cv2.INTER_AREA if z < 1 else cv2.INTER_LINEAR), 0, 255)
+                for i in places:
+                    out[t, side, i + AROUND] = q[REAR_CUT:REAR - REAR_CUT, REAR_CUT:REAR - REAR_CUT]
     return out
 
 
@@ -212,12 +323,39 @@ def _net(W, k, x, v):
             q = _conv2(q, g(f'c{c}.w'), g(f'c{c}.b'), g(f'c{c}.s'))
         q = np.maximum(np.einsum('nchw,oc->nohw', q, g('pj.w')[:, :, 0, 0]) + g('pj.b')[None, :, None, None], 0)
         Z.append(np.maximum(q.reshape(len(q), -1) @ g('lin.w').T + g('lin.b'), 0))
-    z = _conv1(np.vstack([np.concatenate(Z).T, v[None]]), g('inp.w'), g('inp.b'))
-    for i in range(7):
+    return _over_time(g, _conv1(np.vstack([np.concatenate(Z).T, v[None]]), g('inp.w'), g('inp.b')), 7).T
+
+
+def _over_time(g, z, layers):
+    """the layers that look along time, and the chance of stance; z: channels x T"""
+    T = z.shape[1]
+    for i in range(layers):
         q = _conv1(z, g(f't{i}.w'), g(f't{i}.b'), int(g(f't{i}.d'))); r = q.reshape(8, -1, T)
         q = ((r - r.mean((1, 2), keepdims=True)) / np.sqrt(r.var((1, 2), keepdims=True) + 1e-5)).reshape(q.shape) * g(f't{i}.gw')[:, None] + g(f't{i}.gb')[:, None]
         z = z + _conv1(np.maximum(q, 0), g(f't{i}.ow'), g(f't{i}.ob'))
-    return 1 / (1 + np.exp(-_conv1(np.maximum(z, 0), g('out.w'), g('out.b')).T))
+    return 1 / (1 + np.exp(-_conv1(np.maximum(z, 0), g('out.w'), g('out.b'))))
+
+
+def _net4(W, k, x):
+    """the leg 4 model; x: T, 7, 80, 80"""
+    g = lambda s: W[f'{k}.{s}']; Z = []
+    for i in range(0, len(x), 64):
+        q = x[i:i + 64].astype(np.float32) / 128; now = q[:, AROUND:AROUND + 1].copy(); q -= now; q[:, AROUND:AROUND + 1] = now
+        for c in range(4):
+            q = _conv2(q, g(f'c{c}.w'), g(f'c{c}.b'), (2, 2))
+        Z.append(np.maximum(q.reshape(len(q), -1) @ g('lin.w').T + g('lin.b'), 0))
+    return _over_time(g, np.concatenate(Z).T, 4)[0]
+
+
+def rear_chance(W4, V):
+    """chance that leg 4 is on the ground: T x 2 sides"""
+    return np.stack([np.mean([_net4(W4, k, V[:, s]) for k in range(int(W4['n_models']))], 0) for s in (0, 1)], 1)
+
+
+def average_chance(p, q):
+    """the average of two chances of the same thing (of their log odds)"""
+    odds = lambda x: np.log(np.clip(x, .003, .997) / (1 - np.clip(x, .003, .997)))
+    return 1 / (1 + np.exp(-(odds(p) + odds(q)) / 2))
 
 
 def stance_chance(W, S, v, stretch=1.):
@@ -245,12 +383,15 @@ def _path(p, pen=3.):
     return st
 
 
-def marks(P, fps):
+def marks(P, fps, settings=SPECIES['H. exemplaris']):
+    ''' {(side, leg - 1): (downs, ups)}, in frames '''
     out = {}
     for s in (0, 1):
         for l in range(4):
-            st = _path(P[:, s, l])
-            for val, mn in ((0, round(.09 * fps)), (1, round(.12 * fps))):            # shortest swing, stance
+            leg4 = l == 3 and settings.leg4_switch_cost is not None
+            st = _path(P[:, s, l], settings.leg4_switch_cost if leg4 else settings.switch_cost)
+            shortest = (.045, .045) if l == 3 and settings.leg4 == LEG4 else (.09, .12)   # swing, stance (s)
+            for val, mn in ((0, round(shortest[0] * fps)), (1, round(shortest[1] * fps))):
                 ch = np.r_[0, np.where(np.diff(st))[0] + 1, len(st)]
                 for a, b in zip(ch[1:-2], ch[2:-1]):
                     if st[a] == val and b - a < mn:
@@ -259,13 +400,6 @@ def marks(P, fps):
     return out
 
 #### which marks to check ####################################################
-
-def taxonOf(species):
-    ''' the group the doubt score knows this species as (anything else is scored like H. exemplaris) '''
-    for start, name in [('mil', 'Milnesium'), ('ram', 'Ramazzottius b1'), ('pse', 'Pseudechiniscus')]:
-        if species.lower().startswith(start):
-            return name
-    return 'H. exemplaris'
 
 def doubtScore(W, kind, features):
     ''' the doubt score (0-1) of a mark (kind 'mark') or of a stretch between marks (kind 'gap'): boosted trees '''
@@ -292,15 +426,16 @@ def markFeatures(p, i, kind):
                 unsure_a=np.minimum(after, 1 - after).mean(),
                 peak_b=1 - before.min() if len(before) else 0, peak_a=after.max(), up=float(kind == 'up'))
 
-def legDoubts(W, p, downs, ups, j0, j1, leg, taxon):
+def legDoubts(W, p, downs, ups, j0, j1, leg, group):
     '''
     the marks of one leg and the stretches between them, with their doubt scores.
     p: chance of stance in each frame;  downs, ups: frames;  j0, j1: the bout is frames j0 to j1 - 1
+    group: the group that the score knows this species as (Settings)
     Returns [{'frame', 'kind': 'down', 'up', 'stance' or 'swing', 'a', 'b', 'doubt'}]; frame = where to look
     '''
     events = np.sort(np.r_[downs, ups]).astype(int)
     usual = np.median(np.diff(events)) if len(events) > 1 else 20
-    same = {'L4': float(leg[1] == '4'), 'taxon ' + taxon: 1.}
+    same = {'L4': float(leg[1] == '4'), 'taxon ' + group: 1.}
     found = []
     for kind, frames in [('down', downs), ('up', ups)]:
         for i in frames:
@@ -327,27 +462,30 @@ def legDoubts(W, p, downs, ups, j0, j1, leg, taxon):
             found.append(dict(frame=worst, kind='stance' if stance else 'swing', a=int(first), b=int(last), doubt=doubt))
     return found
 
-def chooseChecks(doubts, order, rng):
+def chooseChecks(doubts, order, rng, settings=SPECIES['H. exemplaris']):
     '''
     the places to look at in one bout: the doubtful ones (those close together in one leg are one check), and
     some marks picked at random among the others.  doubts: {leg: [...] from legDoubts}
     Returns [(leg, [places], 'doubt' or 'random')], leg by leg and in order of time
     '''
     checks, others, number = [], [], 0
+    cutoff = {leg: settings.leg4_doubt if leg[1] == '4' else settings.doubt for leg in order}
     for leg in order:
         places = sorted(doubts.get(leg, []), key=lambda d: d['frame'])
         number += sum(d['kind'] in ['down', 'up'] for d in places)
         groups = []
         for d in places:
-            if d['doubt'] < DOUBT:
+            if d['doubt'] < cutoff[leg]:
                 continue
             if groups and d['frame'] - groups[-1][-1]['frame'] <= SAME_LOOK:
                 groups[-1].append(d)
             else:
                 groups.append([d])
+        if not settings.timing_checks and leg[1] != '4':
+            groups = [g for g in groups if any(d['kind'] in ['stance', 'swing'] for d in g)]
         checks += [(leg, g, 'doubt') for g in groups]
         seen = [d['frame'] for g in groups for d in g]
-        others += [(leg, d) for d in places if d['kind'] in ['down', 'up'] and d['doubt'] < DOUBT and
+        others += [(leg, d) for d in places if d['kind'] in ['down', 'up'] and
                    all(abs(d['frame'] - f) > SAME_LOOK for f in seen)]
     if others:
         some = rng.choice(len(others), min(len(others), max(1, int(round(number / MARKS_PER_SPOT)))), replace=False)
@@ -377,13 +515,18 @@ def checkedSheet(sheet):
     ''' steptracking_8-17 -> autochecked_8-17 '''
     return sheet.replace('steptracking_', CHECKED)
 
-def loadModel():
-    if not os.path.exists(MODEL_FILE):
-        sys.exit('Cannot find ' + MODEL_FILE)
-    with np.load(MODEL_FILE) as f:
-        return {k: (f[k].astype(np.float32) if f[k].dtype == np.float16 else f[k]) for k in f.files}
+_models = {}
 
-def trackBout(W, movie_file, info, bg, start, end, rng=None):
+def loadModel(model_file=GENERAL):
+    ''' the numbers of a tracker (read once) '''
+    if model_file not in _models:
+        if not os.path.exists(model_file):
+            raise FileNotFoundError('Cannot find ' + model_file)
+        with np.load(model_file) as f:
+            _models[model_file] = {k: (f[k].astype(np.float32) if f[k].dtype == np.float16 else f[k]) for k in f.files}
+    return _models[model_file]
+
+def trackBout(movie_file, info, bg, start, end, settings, rng=None):
     '''
     the marks and the list of checks for start to end (s):
     ({'L1_down': [times], ...}, [rows for CHECKS_SHEET, without bout], (time of the first frame, of the last frame))
@@ -395,33 +538,35 @@ def trackBout(W, movie_file, info, bg, start, end, rng=None):
         raise ValueError('no frames between {} and {} s'.format(start, end))
     pad = int(round(PAD * fps))
     f0, f1 = max(0, inside[0] - pad), min(len(times) - 1, inside[-1] + pad)
-    pictures, speed = head_right(movie_file, info, bg, f0, f1)
-    chance = stance_chance(W, straighten(pictures, fps), speed)
-    found = marks(chance, fps)
+    W = loadModel(settings.model)
+    pictures, speed, pose = head_right(movie_file, info, bg, f0, f1, with_pose=True)
+    line = midline(pictures, fps)
+    chance = stance_chance(W, straighten(pictures, fps, line), speed)
+    if settings.leg4 == LEG4:
+        chance[:, :, 3] = average_chance(chance[:, :, 3], rear_chance(loadModel(LEG4), rear_view(pose, line)))
+    found = marks(chance, fps, settings)
     timeOf = lambda j: stepTime(times[min(f0 + j, len(times) - 1)])
     j0, j1 = inside[0] - f0, min(inside[-1] - f0 + 1, len(chance))
-    taxon = taxonOf(info['species'])
-
     feet, doubts = {}, {}
     for leg in LEGS:
-        if taxon == 'Milnesium' and leg[1] == '4':
+        if settings.leg4 == 'by hand' and leg[1] == '4':
             continue
         side, number = 'LR'.index(leg[0]), int(leg[1]) - 1
         downs, ups = found[side, number]
         for kind, frames in [('down', downs), ('up', ups)]:
             feet[leg + '_' + kind] = [timeOf(j) for j in frames if j0 <= j < j1]
-        doubts[leg] = legDoubts(W, chance[:, side, number], downs, ups, j0, j1, leg, taxon)
+        doubts[leg] = legDoubts(W, chance[:, side, number], downs, ups, j0, j1, leg, settings.doubt_group)
     rng = rng or np.random.default_rng()
     checks = [dict(number=i + 1, leg=leg, time=timeOf(places[0]['frame']), question=question(places, timeOf),
                    why=why, done='', seconds=None)
-              for i, (leg, places, why) in enumerate(chooseChecks(doubts, LEGS, rng))]
+              for i, (leg, places, why) in enumerate(chooseChecks(doubts, LEGS, rng, settings))]
     return feet, checks, (float(times[inside[0]]), float(times[inside[-1]]))
 
 def loadChecks(excel_file):
     ''' the auto_checks sheet, or an empty table '''
     try:
-        checks = pd.read_excel(excel_file, sheet_name=CHECKS_SHEET)
-    except Exception:   # no such sheet
+        checks = gaitFunctions.readExcel(excel_file, sheet_name=CHECKS_SHEET)
+    except (FileNotFoundError, ValueError):   # no such sheet
         return pd.DataFrame(columns=CHECK_COLUMNS)
     checks['done'] = ['' if pd.isna(x) else str(x) for x in checks['done']]
     return checks
@@ -441,16 +586,17 @@ def handMarks(excel_file, start, end, sheet):
     covering = frameStepper.existingSheet(excel_file, start, end, sheet)[2]
     return covering if frameStepper.loadFootData(excel_file, covering) else None
 
-def trackClip(movie_file, bouts=None, W=None):
+def trackClip(movie_file, bouts=None):
     '''
     track the steps in these bouts of a clip and save them, with the list of checks, in its excel file.
     bouts: [(start, end, steptracking sheet name)], e.g. from the step tracking plan; None = its cruise bouts
-    Returns the number of bouts tracked.
+    Returns the number of bouts tracked. NoSettings if the species has no row in SPECIES.
     '''
     info = readInfo(movie_file)
     if info is None:
         print('No analyzed path for ' + movie_file + ': run autoTracker.py (and analyzeTrack.py) first')
         return 0
+    row, settings = settingsFor(movie_file, info['species'])
     if bouts is None:
         clip = cruiseSummaries.readClip(movie_file)
         bouts = [(a, b, cruiseSummaries.sheetName(a, b)) for a, b in clip['bouts']]
@@ -469,19 +615,19 @@ def trackClip(movie_file, bouts=None, W=None):
             todo.append((start, end, sheet))
     if not todo:
         return 0
-    W = W or loadModel()
+    print('... {}, with {}'.format(row, settings.version))
     print('... reading the background of ' + movie_file, flush=True)
     bg = background(movie_file)
     checks, tables, remove, done = loadChecks(info['excel']), {}, [], []
     today = datetime.date.today().isoformat()
     for start, end, sheet in todo:
         try:
-            feet, new, span = trackBout(W, movie_file, info, bg, start, end)
+            feet, new, span = trackBout(movie_file, info, bg, start, end, settings)
         except ValueError as problem:
             print('... {:.1f}-{:.1f} s: {}'.format(start, end, problem))
             continue
         tables[autoSheet(sheet)] = pd.DataFrame({'leg_state': list(feet), 'times': [' '.join(str(t) for t in v) for v in feet.values()]})
-        done.append([sheet, *span, VERSION, today])
+        done.append([sheet, *span, settings.version, today])
         remove.append(checkedSheet(sheet))   # corrections made to an earlier run no longer apply
         rows = pd.DataFrame([dict(row, bout=sheet) for row in new], columns=CHECK_COLUMNS)
         kept = checks[checks['bout'] != sheet]
@@ -490,11 +636,11 @@ def trackClip(movie_file, bouts=None, W=None):
     if tables:
         table = pd.DataFrame(done, columns=BOUT_COLUMNS)
         if BOUTS_SHEET in info['sheets']:
-            old = pd.read_excel(info['excel'], sheet_name=BOUTS_SHEET)
+            old = gaitFunctions.readExcel(info['excel'], sheet_name=BOUTS_SHEET)
             table = pd.concat([old[~old['bout'].isin(table['bout'])], table], ignore_index=True)
         writeSheets(info['excel'], dict(tables, **{CHECKS_SHEET: checks, BOUTS_SHEET: table}), remove)
-        if taxonOf(info['species']) == 'Milnesium':
-            print('... legs 1-3 only: track the rear legs of Milnesium by hand after the check')
+        if settings.leg4 == 'by hand':
+            print('... legs 1-3 only: track the rear legs of ' + row + ' by hand after the check')
     return len(tables)
 
 #### main ####################################################################
@@ -505,7 +651,11 @@ def main(args):
     if len(args) >= 3:
         start, end = float(args[1]), float(args[2])
         bouts = [(start, end, cruiseSummaries.sheetName(start, end))]
-    if trackClip(movie_file, bouts):
+    try:
+        tracked = trackClip(movie_file, bouts)
+    except NoSettings as problem:
+        sys.exit('==> ' + str(problem))
+    if tracked:
         print('Next: python stepChecker.py ' + movie_file)
 
 if __name__ == '__main__':

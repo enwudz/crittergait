@@ -37,7 +37,7 @@ def main(excel_file, checkClips=False, allow_one_clip=False):
     
     excel_path = os.path.join('original_videos',excel_file)
     print('\nLooking at ' + excel_file.split('.')[0] + '\n')
-    clip_times = pd.read_excel(excel_path, sheet_name='clip times')
+    clip_times = gaitFunctions.readExcel(excel_path, sheet_name='clip times')
     clip_starts, clip_ends, proceed = get_clips(clip_times, checkClips)
 
     # one clip in a timeStamper file usually means the clip times were not filled in yet
@@ -75,7 +75,7 @@ def save_clips(excel_file, clip_starts, clip_ends):
     try:
         movie_file = glob.glob(movie_search)[0]
     except:
-        exit('Could not find ' + movie_search)
+        sys.exit('Could not find ' + movie_search)
     print('\nClipping up ' + movie_file)
     
     vid = cv2.VideoCapture(movie_file)
@@ -86,7 +86,7 @@ def save_clips(excel_file, clip_starts, clip_ends):
     
     # identity info from the excel file for the original movie (copied to each clip)
     excel_path = os.path.join('original_videos',excel_file)
-    info_df = pd.read_excel(excel_path, sheet_name = 'identity')
+    info_df = gaitFunctions.readExcel(excel_path, sheet_name = 'identity')
     info = dict(zip(info_df['Parameter'], info_df['Value']))
     info.pop('nice image', None)  # older excel files have a 'nice image' row: no longer used
     
@@ -251,4 +251,4 @@ if __name__== "__main__":
     if '.xls' in excel_file:
         main(excel_file)
     else:
-        exit('No excel file found')
+        sys.exit('No excel file found')

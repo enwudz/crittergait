@@ -20,16 +20,31 @@ import os
 import sys
 import glob
 import re
-import cv2
+import importlib
 import numpy as np
-import pandas as pd
-import scipy.signal
-from scipy import stats
-import matplotlib as mpl
-import matplotlib.pyplot as plt
-import matplotlib.path as mpath
-import seaborn as sns
-import plotStyles
+
+class Later:
+    '''
+    a library that is imported when it is first used. Most scripts, and the menu of trackBatch, need only
+    a few functions of this file: they should not have to wait for the plotting and statistics libraries.
+    '''
+    def __init__(self, name):
+        self._name = name
+
+    def __getattr__(self, attribute):
+        if attribute.startswith('__'):
+            raise AttributeError(attribute)
+        return getattr(importlib.import_module(self._name), attribute)
+
+cv2 = Later('cv2')
+pd = Later('pandas')
+signal = Later('scipy.signal')
+stats = Later('scipy.stats')
+mpl = Later('matplotlib')
+plt = Later('matplotlib.pyplot')
+mpath = Later('matplotlib.path')
+sns = Later('seaborn')
+plotStyles = Later('plotStyles')
 
 
 #### saving Excel files safely in cloud folders (OneDrive, Dropbox, iCloud) ###############
@@ -75,6 +90,33 @@ def goToMainFolder():
         os.chdir(main)
         print('... working in ' + main + ' (the folder with the raw videos)')
 
+def patiently(read, file_name, *args, attempts=6, **kwargs):
+    '''
+    read(file_name, ...), and again after 2, 4, 8 ... s if the cloud folder is busy (TimeoutError,
+    PermissionError and other OSErrors). A file that is not there is not tried again.
+    '''
+    wait = 2
+    for attempt in range(attempts):
+        try:
+            return read(file_name, *args, **kwargs)
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            if attempt == attempts - 1:
+                raise
+            print('... cannot open ' + os.path.basename(str(file_name)) + ' (' + type(e).__name__ +
+                  '), trying again in ' + str(wait) + ' s')
+            _time.sleep(wait)
+            wait *= 2
+
+def readExcel(excel_file, **kwargs):
+    ''' pd.read_excel (same arguments), but patient with OneDrive. Always with openpyxl, so results never depend on what is installed '''
+    return patiently(pd.read_excel, excel_file, **dict({'engine': 'openpyxl'}, **kwargs))
+
+def excelFile(excel_file, **kwargs):
+    ''' pd.ExcelFile (same arguments), but patient with OneDrive '''
+    return patiently(pd.ExcelFile, excel_file, **dict({'engine': 'openpyxl'}, **kwargs))
+
 def _moveIntoPlace(local_file, destination, attempts=6):
     '''
     copy a finished local file to destination in one go: copy next to it under a temporary
@@ -99,21 +141,22 @@ def _moveIntoPlace(local_file, destination, attempts=6):
             wait *= 2
 
 @contextlib.contextmanager
-def excelWriter(excel_filename, **kwargs):
+def excelWriter(excel_filename, attempts=6, **kwargs):
     '''
     use like pd.ExcelWriter (same arguments): with excelWriter(f, engine='openpyxl', mode='a', ...) as writer
     Writing an xlsx (a zip file) jumps back and forth inside the file. In a cloud folder
     (~/Library/CloudStorage/OneDrive...) that can hang while the cloud app is syncing the file,
     and fail with TimeoutError [Errno 60]. So the writing is done on a local copy, which is
     then copied back in one go (see _moveIntoPlace).
+    attempts: how often to try when the cloud folder is busy
     '''
     local_folder = tempfile.mkdtemp(prefix='crittergait_')
     local_file = os.path.join(local_folder, os.path.basename(excel_filename))
     if kwargs.get('mode') == 'a' and os.path.exists(excel_filename):
-        shutil.copyfile(excel_filename, local_file)
+        patiently(shutil.copyfile, excel_filename, local_file, attempts=attempts)
     with pd.ExcelWriter(local_file, **kwargs) as writer:
         yield writer
-    _moveIntoPlace(local_file, excel_filename)
+    _moveIntoPlace(local_file, excel_filename, attempts)
     shutil.rmtree(local_folder, ignore_errors=True)
 
 def saveWorkbook(wb, excel_filename):
@@ -175,7 +218,7 @@ def stepTrackingSheets(excel_filename, movie_file=None):
     the steptracking sheets of a clip's excel file, leaving out bouts that are
     skipped in the step tracking plan. Returns (sheets to use, skipped sheets).
     '''
-    sheets = sorted(x for x in pd.ExcelFile(excel_filename).sheet_names if 'steptracking' in x)
+    sheets = sorted(x for x in excelFile(excel_filename).sheet_names if 'steptracking' in x)
     skipped = skippedStepBouts(movie_file or excel_filename)
     return [s for s in sheets if s not in skipped], [s for s in sheets if s in skipped]
 
@@ -754,8 +797,8 @@ def smoothFiltfilt(x, pole=3, freq=0.1):
     '''
     # b, a = scipy.signal.butter(pole, freq)
     # filtered = scipy.signal.filtfilt(b,a,x)
-    sos = scipy.signal.butter(pole, freq, output = 'sos')
-    filtered = scipy.signal.sosfiltfilt(sos, x)
+    sos = signal.butter(pole, freq, output = 'sos')
+    filtered = signal.sosfiltfilt(sos, x)
     
     return filtered
 
@@ -900,7 +943,7 @@ def readSheet(excel_file, sheet):
     if not os.path.exists(excel_file):
         return None
     try:
-        return pd.read_excel(excel_file, sheet_name=sheet, index_col=None)
+        return readExcel(excel_file, sheet_name=sheet, index_col=None)
     except ValueError:  # no sheet with that name
         return None
 
@@ -2464,7 +2507,7 @@ def folderBodyLength(movie_file):
             length = np.nan
             try:
                 import openpyxl
-                wb = openpyxl.load_workbook(excel_file, read_only=True)
+                wb = patiently(openpyxl.load_workbook, excel_file, read_only=True)
                 if 'path_stats' in wb.sheetnames:
                     stats_dict = {row[0]: row[1] for row in wb['path_stats'].iter_rows(min_row=2, values_only=True) if row}
                     if str(stats_dict.get('tracking warning', '') or '').strip() in ['', 'nan']:
