@@ -86,6 +86,8 @@ ARROWS = {  # arrow key codes differ between Mac, Linux and Windows
     'up': [63232, 65362, 2490368], 'down': [63233, 65364, 2621440]}
 SPEEDS = [0.1, 0.25, 0.5, 1]
 MEASURE_LEGS = True   # after tracking all legs of a clip, measure its rear legs (leg4Length) if not done yet
+LEG_HEIGHTS = {1: 0.27, 2: 0.08, 3: -0.13, 4: -0.42}   # leg label: body lengths ahead of the animal's centre, for each leg pair
+LEG_LABEL_SIDE = 0.28   # ... and from its midline to the near edge of the label (just beyond the feet)
 ZOOMS = [1.4, 1.0, 1.8, 2.6]   # height of the rotated view, in body lengths (z cycles through them)
 
 HELP = ['MARKING STEPS (one leg at a time)',
@@ -429,6 +431,7 @@ class FrameStepper:
     HINT = 'd = down   u = up   x = delete   j = jump to next   c = next thing to check   n / p = frame   Tab = next leg   h = all keys   q = save and quit'
     ROW = 26          # height of each leg's row in the step diagram
     LEFT = 70         # room for the leg names
+    LEG_LABEL = False # write the current leg beside the animal, too (stepChecker)
 
     def __init__(self, movie_file, excel_file, sheet, legs, times, frames, centers, angles, body_length,
                  coordinated_legs=None):
@@ -737,9 +740,46 @@ class FrameStepper:
         return cv2.copyMakeBorder(small, top, height - small.shape[0] - top, left, width - small.shape[1] - left,
                                   cv2.BORDER_CONSTANT, value=(255, 255, 255))
 
+    def stateColor(self):
+        ''' green = foot down, orange = foot up, dark = not marked yet '''
+        last = self.stateAt(self.position)
+        return DARK if last is None else GREEN if last[1] == 'd' else ORANGE
+
+    def drawLegLabel(self, picture):
+        ''' the current leg's name beside the animal, on that leg's side and at about its height '''
+        if self.centers is None or not self.body_length > 0:
+            return
+        height, width = picture.shape[:2]
+        pairs = max(int(leg[1:]) for leg in self.order)
+        number, side = int(self.leg[1:]), -1 if self.leg.startswith('L') else 1
+        ahead = LEG_HEIGHTS[number] if pairs == len(LEG_HEIGHTS) else np.linspace(0.3, -0.4, pairs)[number - 1]
+        center, angle = self.centers[self.position], self.angles[self.position]
+        if self.rotated:
+            matrix = rotationMatrix(center, angle, ZOOMS[self.zoom_index], self.body_length, width, height)
+        else:   # as in view: the whole frame, centred
+            rows, cols = self.frames.get(self.position).shape[:2]
+            scale = min(width / cols, height / rows)
+            matrix = np.array([[scale, 0, (width - cols * scale) / 2], [0, scale, (height - rows * scale) / 2]])
+        th = np.deg2rad(angle)   # bearing 0 = up, in image coordinates
+        forward, right = np.array([np.sin(th), -np.cos(th)]), np.array([np.cos(th), np.sin(th)])
+        spot = np.array(center) + self.body_length * (ahead * forward + side * LEG_LABEL_SIDE * right)
+        x, y = matrix @ np.append(spot, 1)
+        out = matrix[:, :2] @ (side * right)   # away from the animal, in the picture
+        out = out / np.linalg.norm(out)
+        size, thick = 1.5 * self.ui, int(round(4 * self.ui))
+        w, h = cv2.getTextSize(self.leg, FONT, size, thick)[0]
+        x, y = x + out[0] * w / 2, y + out[1] * h / 2   # centre of the label: its near edge is at the spot
+        edge = 2 * thick
+        x = int(min(max(x - w / 2, edge), width - w - edge))
+        y = int(min(max(y + h / 2, h + edge), height - edge))
+        cv2.putText(picture, self.leg, (x, y), FONT, size, (255, 255, 255), 3 * thick, cv2.LINE_AA)
+        cv2.putText(picture, self.leg, (x, y), FONT, size, self.stateColor(), thick, cv2.LINE_AA)
+
     def draw(self):
         picture = self.view()
         width = self.width
+        if self.LEG_LABEL:
+            self.drawLegLabel(picture)
         if self.show_help:
             self.drawHelp(picture, self.ui)
         pixels = picture.shape[1]
@@ -750,14 +790,14 @@ class FrameStepper:
         banner = np.full((self.banner_height, width, 3), 255, np.uint8)
         last = self.stateAt(self.position)
         if last is None:
-            state, color = 'not marked yet', DARK
+            state = 'not marked yet'
         elif last[1] == 'd':
-            state, color = 'DOWN (stance)', GREEN
+            state = 'DOWN (stance)'
         else:
-            state, color = 'UP (swing)', ORANGE
+            state = 'UP (swing)'
         if self.inserting:
             state += '   INSERTING A STEP: mark ' + ('its up and down' if self.inserting == 2 else 'the other end')
-        cv2.putText(banner, self.leg + ': ' + state, (14, 44), FONT, 1.3, color, 3, cv2.LINE_AA)
+        cv2.putText(banner, self.leg + ': ' + state, (14, 44), FONT, 1.3, self.stateColor(), 3, cv2.LINE_AA)
         info = 'frame {} of {}   {:.3f} s'.format(self.position + 1, len(self.frames), self.times[self.position])
         info += ('   playing ' + str(SPEEDS[self.speed_index]) + 'x') if self.playing else ''
         info = ('{} to check (c)   '.format(len(self.flags)) if self.flags else '') + info
