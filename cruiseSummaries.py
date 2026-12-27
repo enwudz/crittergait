@@ -72,7 +72,7 @@ are left out when the plan is made again, also when they already have step marks
 (their steptracking sheet stays in the Excel file). They always stay in the plan as skipped,
 and nothing else is offered from the same cruise bout unless part of that bout is tracked.
 
-trackBatch runs this as step 8, and step 9 (frameStepper) works through the plan. When an animal has finished
+trackBatch runs this as step 6, and step 7 (frameStepper) works through the plan. When an animal has finished
 its planned bouts but still has fewer than MIN_STRIDES steps, trackBatch adds more of its bouts (topUpPlan).
 
 Progress (python cruiseSummaries.py progress) counts strides as the plan does, for each animal:
@@ -729,7 +729,7 @@ def topUpPlan(file_name=PLAN_FILE, min_strides=MIN_STRIDES, max_strides=MAX_STRI
     '''
     add bouts to the saved plan for animals that finished all of their planned bouts but still have fewer than
     min_strides completed steps (a planned piece can give fewer steps than expected, or be skipped). The bouts
-    are chosen as in step 8 (makePlan). Rows are only added: those already in the plan, also the skipped ones,
+    are chosen as in step 6 (makePlan). Rows are only added: those already in the plan, also the skipped ones,
     stay as they are, and nothing else is offered in place of a skipped bout. Dec 22 2026
     returns (added, stuck):
     added: {animal: number of bouts added now}

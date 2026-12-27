@@ -19,12 +19,12 @@ usage:
 The menu has three sections:
     1   divide the original videos into clips
     2a  track motion in the clips (path, speed, stops, turns, cruise bouts), and look at it
-    2b  track steps in cruise bouts, and look at them: 8 (cruiseSummaries) chooses
+    2b  track steps in cruise bouts, and look at them: 6 (cruiseSummaries) chooses
         the bouts so each animal gets up to 15 s (at least 10 s) of step tracking while cruising, and
-        saves the plan in step_tracking_plan.csv; 9 (frameStepper) works through it.
+        saves the plan in step_tracking_plan.csv; 7 (frameStepper) works through it.
         Or a (autoStepper) tracks them automatically, and k (stepChecker) is a quick check of the
         marks it was unsure about: only then are the steps used
-        10 (analyzeSteps) also does the clips whose step marks changed since they were analyzed
+        8 (analyzeSteps) also does the clips whose step marks changed since they were analyzed
         m (leg4Length) is for the rear legs, at full stretch: you trace the crease and click the
         tip, in each clip with steps (one clip per animal for H. exemplaris and Ramazzottius).
         For those two it then offers to add the automatic lengths, which need no windows
@@ -155,12 +155,12 @@ STEPS = [
     ('4', 'clickerTracker.py', 'clickerTracker', 'track by clicking (flagged or untracked clips)', MOTION, clips, 'track_ok', None),
     ('5', 'analyzeTrack.py', 'analyzeTrack', 'analyze paths (stop speed, group cruising)', MOTION, clips, 'analyzed', 'tracked'),
     ('p', 'plotClip.py', 'plotClip', 'look at the paths: track, speed, turns, stops', MOTION, clips, None, 'analyzed'),
-    ('8', 'cruiseSummaries.py', 'choose bouts', 'choose the cruise bouts to track steps in', STEPPING, clips, None, 'analyzed'),
+    ('6', 'cruiseSummaries.py', 'choose bouts', 'choose the cruise bouts to track steps in', STEPPING, clips, None, 'analyzed'),
     ('a', 'autoStepper.py', 'autoStepper', 'track the chosen bouts automatically, then k', STEPPING, clips, 'steps', 'analyzed'),
     ('k', 'stepChecker.py', 'stepChecker', 'quick check of automatic steps, then approve', STEPPING, clips, 'steps', 'analyzed'),
-    ('9', 'frameStepper.py', 'frameStepper', 'record leg up/down times in the chosen bouts', STEPPING, clips, 'steps', 'analyzed'),
+    ('7', 'frameStepper.py', 'frameStepper', 'record leg up/down times in the chosen bouts', STEPPING, clips, 'steps', 'analyzed'),
     ('m', 'leg4Length.py', 'leg4Length', 'mark leg 4 at full stretch: crease, then tip', STEPPING, clipsWithSteps, 'legs_measured', 'steps'),
-    ('10', 'analyzeSteps.py', 'analyzeSteps', 'step timing and gait styles', STEPPING, clips, 'steps_current', 'steps'),
+    ('8', 'analyzeSteps.py', 'analyzeSteps', 'step timing and gait styles', STEPPING, clips, 'steps_current', 'steps'),
     ('g', 'plotClip.py', 'plotClip', 'look at the steps: steps, coordination, gaits', STEPPING, clips, None, 'steps_analyzed'),
 ]
 
@@ -254,7 +254,7 @@ def main():
     setFolders()
     print('\ntrackBatch: the tracking pipeline')
     print('  raw videos (steps 1, 2): ' + MAIN_FOLDER)
-    print('  clips (steps 3 - 10):    ' + CLIPS_FOLDER)
+    print('  clips (steps 3 - 8):    ' + CLIPS_FOLDER)
     while True:
         key = mainMenu()
         if key in ['q', 'quit', 'exit']:
@@ -370,7 +370,7 @@ def printStatus():
               '  ' + mark('measured').center(8) + '  ' + mark('steps').center(5) + '  ' + ('old' if outOfDate(f) else mark('steps_analyzed')).center(14) +
               '  ' + ('a' if s['legs_auto'] and not s['legs_measured'] else mark('legs_measured')).center(13))
     if any(outOfDate(f) for f in files):
-        print('\n  steps analyzed: old = the step marks or cruise bouts changed since, or a results sheet is missing: analyze them again with 10')
+        print('\n  steps analyzed: old = the step marks or cruise bouts changed since, or a results sheet is missing: analyze them again with 8')
     if any(clipStatus(f)['legs_auto'] for f in files):
         print('\n  legs measured: ✓ = marked by hand, a = automatic only')
     if any(clipStatus(f)['flagged'] for f in files):
@@ -648,7 +648,7 @@ def choosePlan():
         return
     if askYesNo('\nSave this plan (' + cruiseSummaries.PLAN_FILE + ') for frameStepper?'):
         cruiseSummaries.savePlan(plan)
-        print('... saved. Next: 9 (frameStepper) works through the bouts to do')
+        print('... saved. Next: 7 (frameStepper) works through the bouts to do')
 
 def chooseAnimals(animals, describe, one_only=False):
     ''' show the animals ({animal: bouts}) and ask which to do; returns their names, or [] to go back '''
@@ -676,7 +676,7 @@ def runAutoSteps():
     animals = boutsToTrack()
     printStuck(stuck)
     if not animals:
-        print('\n==> No bouts to track: run 8 (choose bouts) first, or check the automatic ones with k')
+        print('\n==> No bouts to track: run 6 (choose bouts) first, or check the automatic ones with k')
         return
     print('\nautoStepper: animals with bouts in the plan that have no step marks yet\n')
     chosen = chooseAnimals(animals, lambda rows: '{} bout{}, {:.0f} s'.format(
@@ -702,7 +702,7 @@ def trackSteps(rows, ask):
         names = sorted(set(autoStepper.speciesName(f, species[f]) for f in unknown))
         print('\n==> autoStepper has no settings for "' + '", "'.join(names) + '" (' + str(len(unknown)) + ' clips).')
         print('    It has: ' + ', '.join(autoStepper.SPECIES) + '.')
-        print('    A new species first needs three hand-tracked animals, to test the tracker on (frameStepper, 9).')
+        print('    A new species first needs three hand-tracked animals, to test the tracker on (frameStepper, 7).')
         # clips labelled only 'tardigrade' or 'unknown', in a folder that is not named after the species
         unlabelled = [f for f in unknown if species[f].strip().lower() in autoStepper.NOT_A_SPECIES]
         if ask and unlabelled and chooseSpecies(len(unlabelled)):
@@ -793,7 +793,7 @@ def runPlan(step):
         stuck = topUp()
         plan = cruiseSummaries.currentPlan()
         if len(plan) == 0:
-            print('\nNo step tracking plan yet: run 8 (choose bouts) first.')
+            print('\nNo step tracking plan yet: run 6 (choose bouts) first.')
             if askYesNo('Track steps in a clip of your choice instead?', default=False):
                 selected = chooseFiles(step, one_only=True)
                 if selected:
@@ -820,7 +820,7 @@ def runPlan(step):
             print('\nEnter = next bout to do (' + str(todo[0] + 1) + '),  3 = bout 3,  x3 = skip bout 3 (legs not trackable),')
         else:
             print('\nEvery bout in the plan is done' + (' or waits for a check (k)' if any(row.get('auto') for row in plan)
-                                                      else ': 10 (analyzeSteps) next') + '.  3 = bout 3 again,  x3 = skip bout 3,')
+                                                      else ': 8 (analyzeSteps) next') + '.  3 = bout 3 again,  x3 = skip bout 3,')
         print('o = another clip (not in the plan),  b = back to the menu')
         try:
             entry = input('Which bout? ').strip().lower()
@@ -991,8 +991,8 @@ def runUnattended():
     print('  track and analyze the path      ' + str(len(todo('3'))) + ' clips')
     print('  analyze the path                ' + str(len(todo('5'))) + ' clips tracked already')
     print('  track steps automatically       ' + str(bouts) + ' bouts in the plan')
-    print('  analyze steps                   ' + str(len(todo('10'))) + ' clips')
-    if not (todo('3') or todo('5') or bouts or todo('10')):
+    print('  analyze steps                   ' + str(len(todo('8'))) + ' clips')
+    if not (todo('3') or todo('5') or bouts or todo('8')):
         print('\nNothing to do.')
         printWaiting()
         return
@@ -1025,9 +1025,9 @@ def _runUnattended(todo):
     rows = [row for animal in boutsToTrack().values() for row in animal]
     if rows and ended(trackSteps(rows, ask=False)):
         return True
-    if todo('10'):
+    if todo('8'):
         import analyzeSteps
-        return ended(runBatch('analyzeSteps', analyzeSteps.main, todo('10')))
+        return ended(runBatch('analyzeSteps', analyzeSteps.main, todo('8')))
     return False
 
 def printWaiting():
@@ -1039,17 +1039,17 @@ def printWaiting():
         waiting.append('4   track ' + str(len(flagged)) + ' clips by clicking: their tracks were flagged as bad')
     new = animalsNotInPlan(files)
     if new:
-        waiting.append('p   look at the paths,  5  choose the group cruise speed,  8  choose bouts: ' +
+        waiting.append('p   look at the paths,  5  choose the group cruise speed,  6  choose bouts: ' +
                        str(len(new)) + ' animals are not in the plan yet')
     check = sum(len(sheets) for sheets in boutsToCheck(files).values())
     if check:
         waiting.append('k   check the automatic steps in ' + str(check) + ' bouts')
     by_hand = sum(row['status'] == 'started' for row in cruiseSummaries.currentPlan())
     if by_hand:
-        waiting.append('9   finish ' + str(by_hand) + ' bouts that were started by hand')
+        waiting.append('7   finish ' + str(by_hand) + ' bouts that were started by hand')
     left = sum(len(rows) for rows in boutsToTrack().values())
     if left:
-        waiting.append('9   track ' + str(left) + ' bouts by hand, or a (automatic) if their species has settings')
+        waiting.append('7   track ' + str(left) + ' bouts by hand, or a (automatic) if their species has settings')
     legs = len(filesToDo(stepByKey('m'), clipsWithSteps()))
     if legs:
         waiting.append('m   mark leg 4 in ' + str(legs) + ' clips')

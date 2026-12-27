@@ -103,7 +103,7 @@ def testSummaries():
     os.remove('bad.xlsx')
 
 def testOutOfDate():
-    ''' step 10 notices when marks changed, a bout is skipped, or cruise bouts changed '''
+    ''' step 8 notices when marks changed, a bout is skipped, or cruise bouts changed '''
     import analyzeSteps
     makeClip()
     movie, excel, sheet = CLIP + '.mp4', CLIP + '.xlsx', 'steptracking_0-10'
@@ -148,7 +148,7 @@ def testOutOfDate():
     assert status() == (False, True), 'the cruise bouts changed'
 
 def testShortBout():
-    ''' step 10 keeps a clip where a leg has no complete step (short bout), and reports a clip with bad marks '''
+    ''' step 8 keeps a clip where a leg has no complete step (short bout), and reports a clip with bad marks '''
     import analyzeSteps
     clip = '20990102-s01-t01_000-010'
     movie, excel = clip + '.mp4', clip + '.xlsx'
@@ -167,7 +167,7 @@ def testShortBout():
             quiet(analyzeSteps.main, movie)
         finally:
             gaitFunctions._moveIntoPlace = move
-        assert len(saves) == 1, 'step 10 should save once'
+        assert len(saves) == 1, 'step 8 should save once'
         return gaitFunctions.readExcel(excel, sheet_name='step_timing')
 
     timing = ['legID', 'DownTime', 'UpTime', 'gait', 'cruising_during_step']
@@ -177,7 +177,7 @@ def testShortBout():
         others = everything[everything.legID != leg].reset_index(drop=True)
         assert steps[timing].equals(others[timing]), leg + ' has no complete step: the other legs should not change'
         assert {'step_stats', 'gait_styles', clipSummary.ANALYSIS_SHEET} <= set(pd.ExcelFile(excel).sheet_names)
-        assert trackBatch.clipStatus(movie)['steps_current'], 'step 10 should not ask for this clip again'
+        assert trackBatch.clipStatus(movie)['steps_current'], 'step 8 should not ask for this clip again'
     for bad in [([], []), ([1., 2., 3.], [1.5]), ([3.], [1., 4., 6.])]:
         try:
             analyze({'L2': bad})
