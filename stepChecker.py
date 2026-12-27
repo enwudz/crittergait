@@ -13,7 +13,8 @@ Each bout opens in the frameStepper window at the first thing to check, with the
 question is at the top, e.g. "foot up at 21.863 s: right frame?". The checks are the marks autoStepper was
 unsure about, plus some picked at random (they are not labelled, so you look at all of them the same way).
 The leg to check is also written beside the animal: left legs on its left, right legs on its right, at about the
-height of that leg (L1 near the head, L4 at the rear). Green = foot down on this frame, orange = foot up.
+height of that leg (L1 near the head, L4 at the rear). Green = foot down on this frame, orange = foot up. A purple box around it = you are on the frame to check (the
+purple triangle in the step diagram); the box goes away when you step off that frame, or when the check is cleared.
 
 keys (all the other frameStepper keys work too):
     left / right arrow   look at the frames around the mark
