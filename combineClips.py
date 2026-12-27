@@ -585,7 +585,7 @@ def main(saveExcel=True, portraits=True):
     old = [movie for movie, excel in clips if isOutOfDate(movie)]
     if old:
         print('!!! The step marks of these ' + str(len(old)) + ' clips changed after their steps were analyzed. '
-              'Run trackBatch step 10 (n), then combine again:\n    ' + '\n    '.join(old) + '\n')
+              'Run trackBatch step 8 (n), then combine again:\n    ' + '\n    '.join(old) + '\n')
 
     identities = {movie: clipIdentity(movie, excel) for movie, excel in clips}
 

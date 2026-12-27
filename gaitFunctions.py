@@ -194,7 +194,7 @@ def cruiseFrames(frametimes, pathstats_df):
 def skippedStepBouts(movie_file):
     '''
     steptracking sheets of this clip that are marked 'skipped' in the step tracking plan
-    (step_tracking_plan.csv in the clip's folder, from cruiseSummaries / trackBatch step 9),
+    (step_tracking_plan.csv in the clip's folder, from cruiseSummaries / trackBatch step 6),
     as {sheet name: (start, end) in seconds}. Empty if there is no plan.
     '''
     import csv

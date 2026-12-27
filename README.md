@@ -70,12 +70,12 @@ The menu is in three sections. For each step it shows how many clips (or bouts) 
 
   2b  TRACK STEPS IN CRUISE BOUTS (10-15 s per animal)
   ────────────────────────────────────────────────────────────────────
-     8  choose bouts   choose the cruise bouts to track steps in
+     6  choose bouts   choose the cruise bouts to track steps in
      a  autoStepper    track the chosen bouts automatically, then k
      k  stepChecker    quick check of automatic steps, then approve
-     9  frameStepper   record leg up/down times in the chosen bouts
+     7  frameStepper   record leg up/down times in the chosen bouts
      m  leg4Length     mark leg 4 at full stretch: crease, then tip
-    10  analyzeSteps   step timing and gait styles
+     8  analyzeSteps   step timing and gait styles
 
      g  plotClip       look at the steps: steps, coordination, gaits
 
@@ -83,7 +83,7 @@ The menu is in three sections. For each step it shows how many clips (or bouts) 
      r  run everything that does not need you      s  status of every clip      q  quit
 ```
 
-Step **8** (`cruiseSummaries.py`) chooses cruise bouts from each animal's clips (closest to its average speed while moving first) so that it gets up to 20 completed steps while cruising (at least 18), and saves the plan in `step_tracking_plan.csv`. Step **9** works through the plan one bout at a time. When an animal has finished its bouts but still has fewer than 18 completed steps, more of its bouts are added to the plan automatically (if it has any left).
+Step **6** (`cruiseSummaries.py`) chooses cruise bouts from each animal's clips (closest to its average speed while moving first) so that it gets up to 20 completed steps while cruising (at least 18), and saves the plan in `step_tracking_plan.csv`. Step **7** works through the plan one bout at a time. When an animal has finished its bouts but still has fewer than 18 completed steps, more of its bouts are added to the plan automatically (if it has any left).
 
 To choose clips, type **n** (every clip not done yet), **a** (all), **3**, **2-5**, **5-** or **1,3,7**. `python trackBatch.py status` prints a table of what has been done for each clip. **r** runs all the steps that need no answers from you, then lists what is waiting for you.
 
