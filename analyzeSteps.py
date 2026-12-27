@@ -51,9 +51,6 @@ def main(movie_file):
     # get pathstats_df for this movie
     pathstats_df = gaitFunctions.readExcel(excel_filename, sheet_name='path_stats', index_col=None)
     
-    # get rid of old sheets if present step_timing, gait_styles, step_stats
-    removeOldStepSheets(excel_filename, sheets)
-        
     # get steptracking bouts from steptracking sheets
     steptracking_bouts = getStepTrackingBouts(excel_filename, steptracking_sheets)
 
@@ -85,7 +82,7 @@ def main(movie_file):
             # these times are expressed as the FRACTION of the gait cycle for each step of the ref_leg
     
             if ref_leg not in up_down_times.keys():
-                badLeg(ref_leg, movie_file, steptracking_sheet)
+                badLeg(ref_leg, movie_file, steptracking_sheet, excel_filename, sheets)
     
             # get timing and step characteristics for all gait cycles for this leg
             downs = up_down_times[ref_leg].get('d', [])
@@ -103,7 +100,7 @@ def main(movie_file):
                 if too_short or (ref_leg in legs[-2:] and len(downs) + len(ups) > 0):
                     print('... ' + ref_leg + ' has no complete step in ' + steptracking_sheet + ': no steps for this leg')
                     continue
-                badLeg(ref_leg, movie_file, steptracking_sheet)
+                badLeg(ref_leg, movie_file, steptracking_sheet, excel_filename, sheets)
             
             # if leg down the whole time, then downs = [0] and ups = [length_of_clip] 
             if len(downs) == 1 and len(ups) == 1:
@@ -128,6 +125,7 @@ def main(movie_file):
                     data_for_steps.append(step_stats)
         
     if not data_for_steps:
+        removeOldStepSheets(excel_filename, sheets)
         sys.exit('no leg has a complete step in ' + movie_file + ': nothing saved')
 
     # Convert the data into a pandas dataframe!
@@ -151,13 +149,8 @@ def main(movie_file):
     # and METACHRONAL BEARING CHANGE for each L3-R3 pair
     step_data_df = metachronalRatioAndBearing(step_data_df, pathtracking_df)
         
-    ## Save the dataframe to the excel file, in the step_timing sheet
-    print("\nSaving step data to 'step_timing' sheet\n")
-    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
-        step_data_df.to_excel(writer, index=False, sheet_name='step_timing')
-        
-    ## Calculate average step parameters for each leg, and write to the step_stats sheet of the excel file
-    saveStepStats(legs, step_data_df, excel_filename)
+    ## Calculate average step parameters for each leg, for the step_stats sheet of the excel file
+    step_stats_df = getStepStats(legs, step_data_df)
 
     #### Now, deal with ICPs (interleg coordination patterns, 'gait styles')
     # initialize a gait dataframe, with frame times, speeds in each frame, and swinging legs in frame
@@ -218,11 +211,15 @@ def main(movie_file):
             gait_df[coord_col] = coord_strength_vec
             gait_df[speed_col] = coord_speed_vec
 
-    print('\nSaving gaits to gait_styles sheet ... \n')
-    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
-        gait_df.to_excel(writer, index=False, sheet_name='gait_styles')
-        # which marks this was made from, so trackBatch can tell when they have changed since (clipSummary)
-        pd.DataFrame(analyzed, columns=['bout', 'fingerprint']).to_excel(writer, index=False, sheet_name=clipSummary.ANALYSIS_SHEET)
+    # Save all the sheets in ONE go. With a save for each sheet, within a second, OneDrive sometimes kept
+    # an unfinished version of the file (a sheet missing) and put the finished one in a copy next to it.
+    print('\nSaving step_timing, step_stats and gait_styles sheets ... \n')
+    results = {'step_timing': step_data_df, 'step_stats': step_stats_df, 'gait_styles': gait_df,
+               # which marks this was made from, so trackBatch can tell when they have changed since (clipSummary)
+               clipSummary.ANALYSIS_SHEET: pd.DataFrame(analyzed, columns=['bout', 'fingerprint'])}
+    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer:
+        for sheet, table in results.items():
+            table.to_excel(writer, index=False, sheet_name=sheet)
 
     # DONE WITH MAIN
     return 
@@ -299,8 +296,9 @@ def marksFingerprint(mov_data, pathstats_df):
     cruising = pathstats_df.loc[pathstats_df['path parameter'] == 'cruise bout timing', 'value'].values
     return clipSummary.fingerprint(marks, cruising[0] if len(cruising) and pd.notna(cruising[0]) else '')
 
-def badLeg(leg, movie_file, steptracking_sheet):
-    ''' stop, so that trackBatch lists this clip as a problem (no results are saved for it) '''
+def badLeg(leg, movie_file, steptracking_sheet, excel_filename, sheets):
+    ''' stop, so that trackBatch lists this clip as a problem. Old results are removed: they are not from these marks '''
+    removeOldStepSheets(excel_filename, sheets)
     sys.exit('steptracking is problematic for ' + leg + ' in ' + steptracking_sheet + ' of ' + movie_file + ': nothing saved')
 
 def getStepTrackingBouts(excel_file, steptracking_sheets):
@@ -478,9 +476,9 @@ def meanOrBlank(values):
     ''' average of a list of numbers (these can be text), or nan (a blank cell in excel) if the list is empty '''
     return np.mean([float(x) for x in values]) if len(values) > 0 else np.nan
 
-def saveStepStats(legs, step_data_df, excel_filename):
-    
-    # we only want to save the stats for steps that occur during cruise bouts
+def getStepStats(legs, step_data_df):
+    ''' averages for each leg, for the step_stats sheet '''
+    # we only want the stats for steps that occur during cruise bouts
     cruise_steps = step_data_df[step_data_df.cruising_during_step==True]
     
     # a leg can have steps but none of them while cruising (e.g. steps outside the cruise bouts):
@@ -512,9 +510,7 @@ def saveStepStats(legs, step_data_df, excel_filename):
           'mean gait cycle':gait_cycle, 'mean duty factor':duty_factor,
           'mean distance':distances}
     
-    df = pd.DataFrame(d)
-    with gaitFunctions.excelWriter(excel_filename, engine='openpyxl', if_sheet_exists='replace', mode='a') as writer: 
-        df.to_excel(writer, index=False, sheet_name='step_stats')
+    return pd.DataFrame(d)
 
 def getSpeedForStep(step_data_df, pathtracking_df, pathstats_df):
     
