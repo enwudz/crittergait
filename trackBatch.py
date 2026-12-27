@@ -122,12 +122,6 @@ def videosToSplit():
     ''' excel files in original_videos (they move to video_archive once split) '''
     return sorted(os.path.basename(x) for x in glob.glob(os.path.join('original_videos', '*.xlsx')))
 
-def measuredFrames():
-    ''' frames saved by the manual sizer (one per clip), for grabCritter '''
-    if not os.path.isdir('measured_frames'):
-        return []
-    return sorted(x for x in os.listdir('measured_frames') if x.endswith('_measured_frame.png'))
-
 def clips():
     ''' movie clips here (names end in _start-end, from splitMovie), or any movie with an excel file '''
     return [m for m in getMovies() if isClip(m) or os.path.exists(os.path.splitext(m)[0] + '.xlsx')]
@@ -160,8 +154,6 @@ STEPS = [
     ('3', 'autoTracker.py', 'autoTracker', 'track the path, then analyze it', MOTION, clips, 'tracked', None),
     ('4', 'clickerTracker.py', 'clickerTracker', 'track by clicking (flagged or untracked clips)', MOTION, clips, 'track_ok', None),
     ('5', 'analyzeTrack.py', 'analyzeTrack', 'analyze paths (stop speed, group cruising)', MOTION, clips, 'analyzed', 'tracked'),
-    ('6', 'batchclipManualMeasurements.py', 'manual sizer', 'measure length and width on a chosen frame', MOTION, clips, 'measured', 'analyzed'),
-    ('7', 'grabCritter.py', 'grabCritter', 'crop the measured frame of the animal', MOTION, measuredFrames, None, None),
     ('p', 'plotClip.py', 'plotClip', 'look at the paths: track, speed, turns, stops', MOTION, clips, None, 'analyzed'),
     ('8', 'cruiseSummaries.py', 'choose bouts', 'choose the cruise bouts to track steps in', STEPPING, clips, None, 'analyzed'),
     ('a', 'autoStepper.py', 'autoStepper', 'track the chosen bouts automatically, then k', STEPPING, clips, 'steps', 'analyzed'),
@@ -543,10 +535,6 @@ def runStep(step):
         import splitMovie
         run = lambda f: splitMovie.main(f, False)
 
-    elif script == 'grabCritter.py':
-        import grabCritter
-        run = lambda f: grabCritter.main(os.path.join('measured_frames', f))
-
     elif script == 'autoTracker.py':
         import autoTracker
         already = [f for f in selected if clipStatus(f)['tracked']]
@@ -601,16 +589,6 @@ def runStep(step):
             print('... standard cruising for these clips (cruise_speed.txt is still here: later runs,')
             print('    like the analysis after autoTracker, will use it until you delete it)')
         run = lambda f: analyzeTrack.main(f, bl_speed_threshold=bls, cruise_speed=cruise)
-
-    elif script == 'batchclipManualMeasurements.py':
-        import batchclipManualMeasurements
-        already = [f for f in selected if clipStatus(f)['measured']]
-        redo = False
-        if already:
-            redo = askYesNo('\n' + str(len(already)) + ' of these clips are already measured. Measure them again?', default=False)
-        print('\nFor each clip, a frame is chosen where the animal is stretched out, straight and near the center.')
-        print('Drag a line for the LENGTH, press Enter, then a line for the WIDTH, press Enter (s = skip a clip).')
-        run = lambda f: batchclipManualMeasurements.doMeasurements([f], redo=redo)
 
     elif script == 'analyzeSteps.py':
         import analyzeSteps
