@@ -46,6 +46,7 @@ import pandas as pd
 import os
 
 BLUR_AT_FULL_SIZE = 21  # median blur (pixels) that fills holes in the animal, at full size
+VANISHED_VARIATION = 0.5  # chooseThreshold: size of the largest object varies this much (CV) = not an animal, but crumbs of it
 
 
 def main(movie_file, track=True, difference_threshold='auto', showTracking=True,
@@ -366,6 +367,8 @@ def chooseThreshold(movie_file, background, scale=0.5, num_frames=20,
     low  = lowest threshold where objects/frame is within 1 of the best (fewest)
     high = highest threshold where the largest object is still >= 80% of its
            size at 'low', and its size varies little between frames (CV < 0.12)
+    (if the largest object at 'low' varies a lot in size, CV >= 0.5, the animal has vanished there:
+     low is chosen again without such thresholds)
     Choose the geometric middle of low and high (nearest threshold tried).
     '''
     vid = cv2.VideoCapture(movie_file)
@@ -403,6 +406,13 @@ def chooseThreshold(movie_file, background, scale=0.5, num_frames=20,
         return 12
     fewest = objects_per_frame[found].min()
     low_i = int(np.where(found & (objects_per_frame <= fewest + 1))[0][0])
+    # In a busy video (many specks), the fewest objects can be at a threshold so high that the animal itself
+    # is gone and only crumbs of it are left. Their size changes wildly from frame to frame (an animal's does
+    # not), so if that happened, choose again from the thresholds where the largest object is steady
+    steady = found & (variation < VANISHED_VARIATION)
+    if variation[low_i] >= VANISHED_VARIATION and np.any(steady):
+        fewest = objects_per_frame[steady].min()
+        low_i = int(np.where(steady & (objects_per_frame <= fewest + 1))[0][0])
     good = (largest >= 0.8 * largest[low_i]) & (variation < 0.12)
     good[:low_i] = False
     high_i = low_i
