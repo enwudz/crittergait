@@ -46,6 +46,7 @@ import pandas as pd
 import os
 
 BLUR_AT_FULL_SIZE = 21  # median blur (pixels) that fills holes in the animal, at full size
+SIZE_STEP = 0.10  # chooseTrack: area changing by more than ~10% from one frame to the next = debris stuck on (or part lost)
 VANISHED_VARIATION = 0.5  # chooseThreshold: size of the largest object varies this much (CV) = not an animal, but crumbs of it
 
 
@@ -541,7 +542,11 @@ def chooseTrack(times, detections, animal_area, body_length, animal_xy=None,
          size      = chosen object is much bigger or smaller than the animal usually is
                      (tolerance learned from the clip: 4 robust SDs, at least 25%):
                      touching debris, or part of the animal missed;
-                     if much BIGGER, position is interpolated from neighboring frames
+                     if much BIGGER, position is interpolated from neighboring frames.
+                     Also: frames between a sudden SIZE STEP (area changes by more than
+                     ~10% in one frame; an animal's changes by about 3% at most) and the
+                     step back, if their size is off the clip's usual size: debris stuck
+                     to the animal (or part missed), pulling its center off a little
          edge      = animal touches the edge of the picture (partly out of view,
                      so its position and size are off)
          jump      = moved more than half a body length in one frame
@@ -594,6 +599,7 @@ def chooseTrack(times, detections, animal_area, body_length, animal_xy=None,
     mad = np.median(np.abs(log_areas - np.median(log_areas)))
     size_tol = max(1.25, np.exp(4 * 1.4826 * mad))
     typical_area = np.median(size_rows[:, 2])
+    stuck = sizeSteps(np.log(chosen_rows[:, 2]), chosen_rows[:, 6] > 0, np.log(typical_area))
 
     # assemble the track
     track = np.full((n, 7), np.nan)
@@ -611,7 +617,7 @@ def chooseTrack(times, detections, animal_area, body_length, animal_xy=None,
             far_lookalike = np.any(lookalike & ~near)
         if obj[6] > 0:
             status[i] = 'edge'
-        elif ratio < 1 / size_tol or ratio > size_tol:
+        elif ratio < 1 / size_tol or ratio > size_tol or stuck[k]:
             status[i] = 'size'
         elif near_lookalike:
             status[i] = 'ambiguous'
@@ -647,6 +653,32 @@ def chooseTrack(times, detections, animal_area, body_length, animal_xy=None,
                          'areas': track[:, 2], 'lengths': track[:, 3], 'widths': track[:, 4],
                          'body_axis': track[:, 5],
                          'status': status})
+
+def sizeSteps(log_area, at_edge, typical_log_area, step=SIZE_STEP):
+    '''
+    Frames where something sticks to the animal (or part of it is missed) for a while.
+    An animal's outline changes size slowly (about 3% per frame at most), so a sudden
+    step of more than step (log area, ~10%) between neighboring tracked frames means debris
+    stuck on (step up) or came off (step down). Cut the track at such steps (and at frames
+    at the edge of the picture, whose size is off anyway); a piece whose median size is
+    more than step away from the clip's typical size is flagged.
+    Returns a boolean array, one value per tracked frame.
+    '''
+    n = len(log_area)
+    stuck = np.zeros(n, bool)
+    if n < 2:
+        return stuck
+    cut = np.abs(np.diff(log_area)) > step
+    cut |= at_edge[1:] | at_edge[:-1]
+    starts = np.r_[0, np.where(cut)[0] + 1]
+    ends = np.r_[starts[1:], n]
+    if not np.any(np.abs(np.diff(log_area)) > step):
+        return stuck  # no size steps at all: nothing stuck on
+    for a, b in zip(starts, ends):
+        piece = ~at_edge[a:b]
+        if np.any(piece) and abs(np.median(log_area[a:b][piece]) - typical_log_area) > step:
+            stuck[a:b] = piece
+    return stuck
 
 def findHead(track_df, body_length, window_seconds=0.5, min_move=0.05):
     '''
