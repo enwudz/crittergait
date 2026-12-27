@@ -30,6 +30,7 @@ import tempfile
 import time
 
 ANALYSIS_SHEET = 'step_analysis'   # which marks the step analysis was made from (analyzeSteps)
+RESULT_SHEETS = ['step_timing', 'step_stats', 'gait_styles']   # what analyzeSteps saves
 TRY_AGAIN = 60                     # seconds before a file that could not be read is tried again
 
 #### opening an Excel file ###################################################
@@ -101,7 +102,8 @@ def read(movie_file, excel_file):
         return {'status': status, 'info': cruiseSummaries.clipInfo(movie_file, book, path_stats, marks),
                 'species': str(pairs(book, 'identity').get('species') or ''), 'marks': marks,
                 'cruising': str(path_stats.get('cruise bout timing') or ''),
-                'timing': timingOf(book), 'analysis': pairs(book, ANALYSIS_SHEET) if ANALYSIS_SHEET in sheets else {}}
+                'timing': timingOf(book), 'missing': [s for s in RESULT_SHEETS if s not in sheets],
+                'wrong_labels': wrongLabels(book, path_stats.get('cruise bout timing')), 'analysis': pairs(book, ANALYSIS_SHEET) if ANALYSIS_SHEET in sheets else {}}
     finally:
         book.close()
 
@@ -136,6 +138,33 @@ def timingOf(book):
     leg, down = header.index('legID'), header.index('DownTime')
     return sorted((str(row[leg]), round(number(row[down]), 3)) for row in rows[1:] if row[leg])
 
+def wrongLabels(book, cruising):
+    '''
+    number of steps in step_timing whose cruising label does not fit the cruise bouts: called cruising with a stance
+    outside them, or not cruising well inside one. The path was analyzed again since.
+    0 if there are no such labels, or path_stats has no cruise bouts row
+    '''
+    if 'step_timing' not in book.sheetnames or 'cruise bout timing' not in pairs(book, 'path_stats'):
+        return 0
+    rows = book.rows('step_timing')
+    header = list(rows[0]) if rows else []
+    if not {'DownTime', 'UpTime', 'cruising_during_step'} <= set(header):
+        return 0
+    down, up, label = [header.index(c) for c in ['DownTime', 'UpTime', 'cruising_during_step']]
+    bouts = []
+    for bout in str(cruising or '').split(';'):
+        ends = [number(x) for x in bout.strip().split('-')]
+        if len(ends) == 2:
+            bouts.append(ends)
+    slack = .1   # seconds: labels go by video frames, so a stance can stick out of its bout by a frame or two
+    wrong = 0
+    for row in rows[1:]:
+        cruised = str(row[label]).lower() in ['true', '1', '1.0']
+        room = slack if cruised else -slack
+        inside = any(a - room <= number(row[down]) and number(row[up]) <= b + room for a, b in bouts)
+        wrong += cruised != inside
+    return wrong
+
 #### is the step analysis up to date? ########################################
 
 def fingerprint(marks, cruising=''):
@@ -163,13 +192,14 @@ def analysisIsCurrent(summary, sheets):
     '''
     was the step analysis (step_timing) made from the marks that are in these steptracking sheets now?
     With the fingerprints that analyzeSteps saves; for clips analyzed before Dec 26 2026, by comparing the steps
+    and their cruising labels. A clip that misses a results sheet is not current
     '''
-    if summary['timing'] is None:
+    if summary['timing'] is None or summary['missing']:
         return False
     marks = {s: summary['marks'].get(s, {}) for s in sheets}
     if summary['analysis']:
         return summary['analysis'] == {s: fingerprint(m, summary['cruising']) for s, m in marks.items()}
-    return summary['timing'] == sorted(step for m in marks.values() for step in completeSteps(m))
+    return summary['wrong_labels'] == 0 and summary['timing'] == sorted(step for m in marks.values() for step in completeSteps(m))
 
 #### remembering the summaries ###############################################
 

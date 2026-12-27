@@ -378,7 +378,7 @@ def printStatus():
               '  ' + mark('measured').center(8) + '  ' + mark('steps').center(5) + '  ' + ('old' if outOfDate(f) else mark('steps_analyzed')).center(14) +
               '  ' + ('a' if s['legs_auto'] and not s['legs_measured'] else mark('legs_measured')).center(13))
     if any(outOfDate(f) for f in files):
-        print('\n  steps analyzed: old = the step marks changed since: analyze them again with 10')
+        print('\n  steps analyzed: old = the step marks or cruise bouts changed since, or a results sheet is missing: analyze them again with 10')
     if any(clipStatus(f)['legs_auto'] for f in files):
         print('\n  legs measured: ✓ = marked by hand, a = automatic only')
     if any(clipStatus(f)['flagged'] for f in files):
@@ -407,7 +407,7 @@ def chooseFiles(step, one_only=False):
             elif s[done_key]:
                 line += '   ✓ done'
             elif script == 'analyzeSteps.py' and outOfDate(f):
-                line += '   <- out of date: the step marks changed since it was analyzed'
+                line += '   <- out of date: marks or cruise bouts changed, or a results sheet is missing'
             elif needs_key is not None and not s[needs_key]:
                 line += '   (needs ' + needs_key.replace('_', ' ') + ' first)'
             elif script == 'leg4Length.py':

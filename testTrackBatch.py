@@ -47,7 +47,8 @@ def makeClip(clip=CLIP, marks=None, species='tardigrade'):
                 'pathtracking': pd.DataFrame({'times': times, 'xcoords': 1., 'speed': 50., 'lengths': 100., 'stops': 0}),
                 'path_stats': pd.DataFrame({'path parameter': ['body length (pixels)', 'cruise bout timing'], 'value': [100, '0.1-9.9']}),
                 'steptracking_0-10': steps,
-                'step_timing': pd.DataFrame(timing, columns=['legID', 'DownTime'])}.items():
+                'step_timing': pd.DataFrame(timing, columns=['legID', 'DownTime']),
+                'step_stats': pd.DataFrame({'leg': LEGS}), 'gait_styles': pd.DataFrame({'frametimes': times})}.items():
             table.to_excel(writer, index=False, sheet_name=sheet)
 
 def quiet(function, *args, **kwargs):
@@ -108,6 +109,21 @@ def testOutOfDate():
     movie, excel, sheet = CLIP + '.mp4', CLIP + '.xlsx', 'steptracking_0-10'
     status = lambda: (trackBatch.clipStatus(movie)['steps_current'], trackBatch.outOfDate(movie))
     assert status() == (True, False), 'analyzed before fingerprints were saved'
+    # clips analyzed before fingerprints: cruise bouts that changed since, and a results sheet that is missing
+    timing = gaitFunctions.readExcel(excel, sheet_name='step_timing')
+    timing['UpTime'], timing['cruising_during_step'] = timing.DownTime + .6, True
+    autoStepper.writeSheets(excel, {'step_timing': timing})
+    assert status() == (True, False), 'all steps are inside the cruise bout'
+    stats = gaitFunctions.readExcel(excel, sheet_name='path_stats')
+    for bouts in ['0.1-5', None]:
+        autoStepper.writeSheets(excel, {'path_stats': stats.assign(value=[100, bouts])})
+        assert status() == (False, True), 'steps are called cruising outside the cruise bouts'
+    autoStepper.writeSheets(excel, {'path_stats': stats, 'step_timing': timing.assign(cruising_during_step=False)})
+    assert status() == (False, True), 'steps inside a cruise bout are called not cruising'
+    autoStepper.writeSheets(excel, {'step_timing': timing}, remove=['gait_styles'])
+    assert status() == (False, True), 'a results sheet is missing'
+
+    makeClip()
     feet = frameStepper.loadFootData(excel, sheet)
     feet['L2'].remove(feet['L2'][4])
     feet['L2'].remove(feet['L2'][4])
@@ -145,7 +161,13 @@ def testShortBout():
         stats = gaitFunctions.readExcel(excel, sheet_name='path_stats')
         stats.loc[len(stats)] = ['scale', 100]
         autoStepper.writeSheets(excel, {'pathtracking': path, 'path_stats': stats})
-        quiet(analyzeSteps.main, movie)
+        saves, move = [], gaitFunctions._moveIntoPlace
+        gaitFunctions._moveIntoPlace = lambda *args: (saves.append(args), move(*args))
+        try:
+            quiet(analyzeSteps.main, movie)
+        finally:
+            gaitFunctions._moveIntoPlace = move
+        assert len(saves) == 1, 'step 10 should save once'
         return gaitFunctions.readExcel(excel, sheet_name='step_timing')
 
     timing = ['legID', 'DownTime', 'UpTime', 'gait', 'cruising_during_step']
@@ -161,6 +183,7 @@ def testShortBout():
             analyze({'L2': bad})
         except SystemExit as problem:
             assert 'L2' in str(problem.code)
+            assert 'step_timing' not in pd.ExcelFile(excel).sheet_names, 'old results should not stay'
         else:
             raise AssertionError('bad marks should be reported: ' + str(bad))
 
