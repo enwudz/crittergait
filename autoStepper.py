@@ -55,6 +55,7 @@ import gaitFunctions
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VERSION = 'autoStepper 3'
+GENERAL_VERSION = VERSION + ', switch cost 0.75'   # up to Dec 27 2026 the cost was 3, saved as 'autoStepper 3'
 
 #### the settings of each species ############################################
 # To add a species: hand-track 3 animals, test, then add a row (and its model file, if it has its own).
@@ -65,7 +66,9 @@ Settings = collections.namedtuple('Settings', [
     'names',         # words that the species (or folder) name starts with or contains, in small letters
     'version',       # what is saved as 'tracked by'
     'model',         # the tracker for all legs
-    'switch_cost',   # cost of each change between stance and swing: higher = fewer short steps
+    'switch_cost',   # cost of each change between stance and swing: higher = fewer short steps.
+                     # 0.75 (was 3; Ian's choice, Dec 27 2026): in 206 hand-tracked bouts the tracker then missed
+                     # 51 of 5218 swings of legs 1-3 instead of 102, and made up 20 instead of 8
     'doubt',         # check marks and gaps with at least this doubt score. 0.073: about 10% of the marks (Dec 2026),
                      # which is enough for 97-98% within 2 frames in all taxa but Pseudechiniscus
     'doubt_group',   # the group that the doubt score knows this species as
@@ -78,10 +81,10 @@ Settings = collections.namedtuple('Settings', [
     defaults=[True])
 
 SPECIES = {
-    'H. exemplaris':   Settings(['exemplaris'], VERSION, GENERAL, 3., .073, 'H. exemplaris', 'same', 3., .073),
-    'Milnesium':       Settings(['milnesium'], VERSION, GENERAL, 3., .073, 'Milnesium', 'by hand', None, None),
-    'Ramazzottius':    Settings(['ramazzottius'], VERSION, GENERAL, 3., .073, 'Ramazzottius b1', 'same', 3., .073),
-    'Pseudechiniscus': Settings(['pseudechiniscus'], VERSION, GENERAL, 3., .073, 'Pseudechiniscus', 'same', 3., .073),
+    'H. exemplaris':   Settings(['exemplaris'], GENERAL_VERSION, GENERAL, .75, .073, 'H. exemplaris', 'same', .75, .073),
+    'Milnesium':       Settings(['milnesium'], GENERAL_VERSION, GENERAL, .75, .073, 'Milnesium', 'by hand', None, None),
+    'Ramazzottius':    Settings(['ramazzottius'], GENERAL_VERSION, GENERAL, .75, .073, 'Ramazzottius b1', 'same', .75, .073),
+    'Pseudechiniscus': Settings(['pseudechiniscus'], GENERAL_VERSION, GENERAL, .75, .073, 'Pseudechiniscus', 'same', .75, .073),
     # the doubt score has not learned from Minibiotus: scored like H. exemplaris (tested Dec 25 2026)
     'Minibiotus':      Settings(['minibiotus'], VERSION + ' Minibiotus 1 + leg 4 model 1', MINIBIOTUS, 1., .073,
                                 'H. exemplaris', LEG4, .25, .15, timing_checks=False),   # Ian's choice, Dec 26 2026
