@@ -18,7 +18,8 @@ press Enter, then a line for the WIDTH, press Enter (r = redo, s = skip).
 
 Run on its own, the results are saved: 'manual length (pixels)', 'manual width (pixels)'
 and 'manual measurement frame' rows in the path_stats sheet, and the frame in measured_frames/.
-Other scripts (clickerTracker, rotaZoomer, batchclipManualMeasurements) call main() or
+Then analyze the path of the clip again (trackBatch step 5), so that its speeds use the new length.
+Other scripts (autoTracker, clickerTracker, rotaZoomer) call main() or
 measureClip(). Distances are in pixels: a micrometer image at the same magnification
 converts them to real distances.
 """
@@ -201,7 +202,7 @@ def savePathStats(excel_file, path_stats):
 
 def saveMeasuredFrame(clip_name, frame, length_line, width_line, center, box_size):
     '''
-    measured_frames/<clip>_measured_frame.png : the frame as it is (grabCritter can crop it)
+    measured_frames/<clip>_measured_frame.png : the frame as it is
     measured_frames/<clip>_measured_lines.png : a close-up with the measurement lines drawn on it
     '''
     os.makedirs(MEASURED_FOLDER, exist_ok=True)

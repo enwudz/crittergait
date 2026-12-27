@@ -61,10 +61,10 @@ PORTRAIT_FOLDER = 'critter_portraits'
 INFO_FILE = 'portrait_info.csv'
 SHEET_FILE = 'all_portraits.png'
 
-SIZE_SPECIES = 'Milnesium'  # the crop fits the biggest animal of this species (grabCritter.getMeasurements)
+BIGGEST_LENGTH = 598  # micrometers: the length of the biggest Milnesium measured, which the crop fits
 LENGTH_MARGIN = 1.3   # crop height = 1.3 x the length of the biggest Milnesium (0.598 mm): 0.78 mm
 PORTRAIT_HEIGHT = 1596  # every portrait is this many pixels tall and wide,
-PORTRAIT_WIDTH = 684    # as the old 'nice image' crops (grabCritter, manual crop option)
+PORTRAIT_WIDTH = 684    # as the old 'nice image' crops (grabCritter in archive/, manual crop option)
 CANDIDATES = 40       # frames per animal that are looked at closely
 MIN_GAP = 3           # candidate frames from one clip are at least this many frames apart
 MIN_EXTENSION = 0.95  # the portrait is at least this fraction of the longest candidate
@@ -141,13 +141,11 @@ def cropSize(tracks):
     '''
     (height mm, width mm, height pixels, width pixels) of every portrait: the same for every
     animal of every species, so sizes can be compared. The crop is LENGTH_MARGIN x the length
-    of the biggest Milnesium (grabCritter's table of maximum lengths), and the picture is
+    of the biggest Milnesium (BIGGEST_LENGTH), and the picture is
     PORTRAIT_WIDTH x PORTRAIT_HEIGHT pixels, the size of the old 'nice image' crops.
     tracks = {animal id: [tracking data for each of its clips]}, to warn about animals that do not fit.
     '''
-    import grabCritter
-    max_lengths, _ = grabCritter.getMeasurements()  # micrometers
-    height_mm = LENGTH_MARGIN * max_lengths[SIZE_SPECIES] / 1000
+    height_mm = LENGTH_MARGIN * BIGGEST_LENGTH / 1000
     width_mm = height_mm * PORTRAIT_WIDTH / PORTRAIT_HEIGHT
     for uid, ts in tracks.items():
         length = np.percentile(np.concatenate([lengthsMm(t) for t in ts]), 95)
