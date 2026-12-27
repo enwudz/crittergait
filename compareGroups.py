@@ -113,9 +113,9 @@ def gaitProportionPlots(gait_df):
 
 def clipLegs(step_df):
     ''' species of the clips in step_df (from the clip excel files here), and its coordinated legs '''
-    import combineCoordination
+    import combineClips
     clips = sorted(step_df['clip'].unique())
-    species = combineCoordination.clipSpecies(clips[:1])[clips[0]]
+    species = combineClips.clipSpecies(clips[:1])[clips[0]]
     coordinated_legs, special_legs = gaitFunctions.getLegLists(species, printreport=False)
     return species, coordinated_legs, special_legs
 

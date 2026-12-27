@@ -127,9 +127,9 @@ The full pipeline, every setting, the tracking statuses and the known limits are
 | Prepare videos | `clipMarker.py` (mark clips in the video, with suggestions), `splitMovie.py`, `timeStamper.py`, `initializeClip.py` |
 | Track the path | `autoTracker.py`, `clickerTracker.py`, `analyzeTrack.py` |
 | Measure the animal | `batchclipManualMeasurements.py` (frame chosen automatically), `manualCritterMeasurement.py`, `measureImage.py`, `grabCritter.py` |
-| Steps and coordination | `cruiseSummaries.py` (choose bouts), `stepProgress.py` (strides tracked and possible per animal), `autoStepper.py` and `stepChecker.py` (automatic, then a quick check), `frameStepper.py`, `analyzeSteps.py`, `leg4Length.py`, `leg4Engagement.py` (bouts where leg 4 floats or drags), `coordination.py`, `combineCoordination.py` |
+| Steps and coordination | `cruiseSummaries.py` (choose bouts; with `progress`: strides tracked and possible per animal), `autoStepper.py` and `stepChecker.py` (automatic, then a quick check), `frameStepper.py`, `analyzeSteps.py`, `leg4Length.py`, `leg4Engagement.py` (bouts where leg 4 floats or drags), `coordination.py` |
 | Combine and compare | `combineClips.py`, `critterPortraits.py` (one picture per animal), `compareGroups.py` |
-| Plots and movies | `plotClip.py`, `demoTracking.py`, `rotaZoomer.py`, `boxWalker.py`, `walkaPalooza.py`, `legAnimator.py`, `makeMovieFromImages.py` |
+| Plots and movies | `plotClip.py`, `demoTracking.py`, `rotaZoomer.py`, `legAnimator.py`, `makeMovieFromImages.py` |
 | Simulation | `stepSimulator.py`, `griddedICPs.py` |
 | Shared code | `gaitFunctions.py`, `plotStyles.py`, `clipSummary.py` (remembers what is in each Excel file) |
 | Testing | `testAutoTracker.py`, `testTrackBatch.py` |

@@ -437,8 +437,8 @@ def chooseFiles(step, one_only=False):
         if entry == 'n' and done_key is not None:
             return [files[i] for i in todo]
         if entry == 'r' and not one_only and repeat:
-            import leg4Repeat
-            runOne('leg4Repeat', leg4Repeat.main, repeatTrial())
+            import leg4Length
+            runOne('leg4Length repeat', leg4Length.repeatTrial, repeatTrial())
             return []
         if entry == 'f' and script == 'clickerTracker.py':
             return [files[i] for i in todo if clipStatus(files[i])['flagged']]
@@ -449,9 +449,9 @@ def chooseFiles(step, one_only=False):
         return [files[i] for i in indices]
 
 def repeatTrial():
-    ''' the clips here that are marked twice, to see how closely two rounds of marking agree (leg4Repeat) '''
-    import leg4Repeat
-    return leg4Repeat.clipsHere()
+    ''' the clips here that are marked twice, to see how closely two rounds of marking agree (leg4Length.repeatTrial) '''
+    import leg4Length
+    return leg4Length.trialClips()
 
 def parseSelection(entry, n):
     ''' a / 3 / 2-5 / 5- / 1,3,7  ->  list of 0-based indices, or None if not valid '''
