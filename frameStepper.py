@@ -746,7 +746,8 @@ class FrameStepper:
         return DARK if last is None else GREEN if last[1] == 'd' else ORANGE
 
     def drawLegLabel(self, picture):
-        ''' the current leg's name beside the animal, on that leg's side and at about its height '''
+        ''' the current leg's name beside the animal, on that leg's side and at about its height.
+        In a box (the color of the triangles in the step diagram) on a frame with something to check in this leg '''
         if self.centers is None or not self.body_length > 0:
             return
         height, width = picture.shape[:2]
@@ -768,10 +769,13 @@ class FrameStepper:
         out = out / np.linalg.norm(out)
         size, thick = 1.5 * self.ui, int(round(4 * self.ui))
         w, h = cv2.getTextSize(self.leg, FONT, size, thick)[0]
-        x, y = x + out[0] * w / 2, y + out[1] * h / 2   # centre of the label: its near edge is at the spot
-        edge = 2 * thick
+        pad = int(round(11 * self.ui))   # from the letters to the box
+        x, y = x + out[0] * (w / 2 + pad), y + out[1] * (h / 2 + pad)   # centre of the label: the box starts at the spot
+        edge = pad + thick
         x = int(min(max(x - w / 2, edge), width - w - edge))
         y = int(min(max(y + h / 2, h + edge), height - edge))
+        if any(leg == self.leg and self.frameOf(t) == self.position for leg, t, _ in self.flags):
+            cv2.rectangle(picture, (x - pad, y - h - pad), (x + w + pad, y + pad), CHECK, thick, cv2.LINE_AA)
         cv2.putText(picture, self.leg, (x, y), FONT, size, (255, 255, 255), 3 * thick, cv2.LINE_AA)
         cv2.putText(picture, self.leg, (x, y), FONT, size, self.stateColor(), thick, cv2.LINE_AA)
 
