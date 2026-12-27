@@ -22,7 +22,8 @@ autoTracker still follows the same path:
     noisy           random pixel noise added to every frame
     flicker         overall brightness dims by up to 20% and back, once per second
                     (dimming only: brightening a nearly white background just saturates it)
-    edge            picture cropped so the animal walks out of view at one end
+    edge            picture cropped so the animal walks out of view at the end of the clip
+                    (through the top, bottom, left or right: whichever way its head moves most)
 
 A version PASSES if no frame marked 'ok' is more than 0.1 body lengths away
 from the original track, and the median distance over ALL frames is under
@@ -105,8 +106,8 @@ def score(name, df, truth, body_length, log):
     if df is None:
         return {'pass': False, 'line': name.ljust(16) + ' FAIL: tracking failed'}
     tx, ty = truth['xcoords'].values, truth['ycoords'].values
-    if name == 'edge':
-        ty = ty - EDGE_CROP
+    if name == 'edge':  # the crop moves the picture's origin
+        tx, ty = tx - EDGE['dx'], ty - EDGE['dy']
     err = np.hypot(df['xcoords'].values - tx, df['ycoords'].values - ty) / body_length
     ok = (df['tracking_status'] == 'ok').values
     bad_but_ok = int(np.sum(ok & (err > 0.1)))
@@ -115,9 +116,14 @@ def score(name, df, truth, body_length, log):
     extra = ''
     if name == 'edge':
         # frames where the original animal outline would reach past the crop line must be flagged
-        head_y = truth['head_y'].values - EDGE_CROP
-        tail_y = 2 * truth['ycoords'].values - truth['head_y'].values - EDGE_CROP
-        out_of_view = (np.minimum(head_y, tail_y) < 0)
+        # head and tail are estimated (centroid +- half the body length along the body axis), so they
+        # must be past the crop line by more than EDGE_TOLERANCE body lengths to count as out of view
+        head_x, head_y = truth['head_x'].values - EDGE['dx'], truth['head_y'].values - EDGE['dy']
+        tail_x, tail_y = 2 * tx - head_x, 2 * ty - head_y
+        margin = EDGE_TOLERANCE * body_length
+        out_of_view = ((np.minimum(head_x, tail_x) < -margin) | (np.minimum(head_y, tail_y) < -margin) |
+                       (np.maximum(head_x, tail_x) > EDGE['width'] + margin) |
+                       (np.maximum(head_y, tail_y) > EDGE['height'] + margin))
         missed = int(np.sum(out_of_view & ok))
         passed = passed and missed == 0 and np.sum(out_of_view) > 0
         extra = ', partly out of view ' + str(int(np.sum(out_of_view))) + ' (flagged ' + str(int(np.sum(out_of_view & ~ok))) + ')'
@@ -171,10 +177,10 @@ def drawBlob(img, cx, cy, half_length, half_width, angle, rng, shade=60):
     img[mask > 0] = dark[mask > 0]
     return img
 
-EDGE_CROP = 0  # set in versions()
+EDGE = {'dx': 0, 'dy': 0, 'width': 0, 'height': 0}  # the edge crop: origin shift and size, set in versions()
+EDGE_TOLERANCE = 0.02  # body lengths: how far past the crop line the estimated head or tail must be to count
 
 def versions(clip, truth):
-    global EDGE_CROP
     rng = np.random.default_rng(1)
     frames, fps = readFrames(clip)
     n = len(frames)
@@ -200,16 +206,22 @@ def versions(clip, truth):
     speck_size = np.sqrt(0.08) * np.array([L / 2, W / 2]) * 1.5
     specks = [(rng.uniform(0, width), rng.uniform(0, height), rng.uniform(-1, 1, 2) * step * 1.5) for _ in range(4)]
 
-    # crop for the edge test: the animal's front end walks off the top (or bottom) of the picture
-    heads = truth['head_y'].values
-    if heads[-1] < heads[0]:   # walking up: crop the top so the head leaves at the end
-        crop_top = int(min(heads[-1] + 0.25 * L, height - 10))
-        EDGE_CROP = crop_top
-        crop = lambda f: f[crop_top:]
-    else:                      # walking down: crop the bottom
-        crop_bottom = int(max(heads[-1] - 0.25 * L, 10))
-        EDGE_CROP = 0
-        crop = lambda f: f[:crop_bottom]
+    # crop for the edge test: the animal's front end walks off the side of the picture that its
+    # head moves toward most (top, bottom, left or right), a quarter body length before the end
+    head_x, head_y = truth['head_x'].values.astype(float), truth['head_y'].values.astype(float)
+    top, bottom, left, right = 0, height, 0, width
+    if abs(head_y[-1] - head_y[0]) >= abs(head_x[-1] - head_x[0]):
+        if head_y[-1] < head_y[0]:
+            top = int(min(head_y[-1] + 0.25 * L, height - 10))      # walking up
+        else:
+            bottom = int(max(head_y[-1] - 0.25 * L, 10))            # walking down
+    else:
+        if head_x[-1] < head_x[0]:
+            left = int(min(head_x[-1] + 0.25 * L, width - 10))      # walking left
+        else:
+            right = int(max(head_x[-1] - 0.25 * L, 10))             # walking right
+    EDGE.update(dx=left, dy=top, width=right - left, height=bottom - top)
+    crop = lambda f: f[top:bottom, left:right]
 
     def specks_fn(f, i):
         for x0, y0, v in specks:
