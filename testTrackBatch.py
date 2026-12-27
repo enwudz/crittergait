@@ -131,6 +131,39 @@ def testOutOfDate():
     autoStepper.writeSheets(excel, {'path_stats': stats})
     assert status() == (False, True), 'the cruise bouts changed'
 
+def testShortBout():
+    ''' step 10 keeps a clip where a leg has no complete step (short bout), and reports a clip with bad marks '''
+    import analyzeSteps
+    clip = '20990102-s01-t01_000-010'
+    movie, excel = clip + '.mp4', clip + '.xlsx'
+
+    def analyze(marks):
+        makeClip(clip, marks)
+        path = gaitFunctions.readExcel(excel, sheet_name='pathtracking')
+        for column in ['ycoords', 'distance', 'turns', 'areas', 'filtered_bearings']:
+            path[column] = 0.
+        stats = gaitFunctions.readExcel(excel, sheet_name='path_stats')
+        stats.loc[len(stats)] = ['scale', 100]
+        autoStepper.writeSheets(excel, {'pathtracking': path, 'path_stats': stats})
+        quiet(analyzeSteps.main, movie)
+        return gaitFunctions.readExcel(excel, sheet_name='step_timing')
+
+    timing = ['legID', 'DownTime', 'UpTime', 'gait', 'cruising_during_step']
+    everything = analyze({})
+    for leg in ['L2', 'R3', 'L3']:
+        steps = analyze({leg: ([3.], [1., 6.])})
+        others = everything[everything.legID != leg].reset_index(drop=True)
+        assert steps[timing].equals(others[timing]), leg + ' has no complete step: the other legs should not change'
+        assert {'step_stats', 'gait_styles', clipSummary.ANALYSIS_SHEET} <= set(pd.ExcelFile(excel).sheet_names)
+        assert trackBatch.clipStatus(movie)['steps_current'], 'step 10 should not ask for this clip again'
+    for bad in [([], []), ([1., 2., 3.], [1.5]), ([3.], [1., 4., 6.])]:
+        try:
+            analyze({'L2': bad})
+        except SystemExit as problem:
+            assert 'L2' in str(problem.code)
+        else:
+            raise AssertionError('bad marks should be reported: ' + str(bad))
+
 def testEngagement():
     ''' leg 4: walking, floating (up for a long time), dragging (only very short stances) '''
     short = np.round(np.arange(.5, 9.5, .5), 3)
@@ -291,7 +324,7 @@ def main():
     clipSummary.saveFolder = lambda: os.path.join(folder, 'saved')
     os.chdir(folder)
     try:
-        for test in [testSummaries, testOutOfDate, testEngagement, testSettings, testSaving, testUndo, testParallel]:
+        for test in [testSummaries, testOutOfDate, testShortBout, testEngagement, testSettings, testSaving, testUndo, testParallel]:
             test()
             print('ok   ' + test.__name__)
     finally:

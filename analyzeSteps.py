@@ -85,24 +85,25 @@ def main(movie_file):
             # these times are expressed as the FRACTION of the gait cycle for each step of the ref_leg
     
             if ref_leg not in up_down_times.keys():
-                badLeg(ref_leg, movie_file)
-                return
+                badLeg(ref_leg, movie_file, steptracking_sheet)
     
             # get timing and step characteristics for all gait cycles for this leg
             downs = up_down_times[ref_leg].get('d', [])
             ups = up_down_times[ref_leg].get('u', [])
+            too_short = len(downs) < 2 and len(downs) + len(ups) > 0 and len(ups) <= len(downs) + 1
             
             if len(downs) > 0 and len(ups) > 0:
                 downs, ups, stance_times, swing_times, gait_cycles, duty_factors, mid_swings = gaitFunctions.getStepSummary(downs,ups)
             else:
                 stance_times = []
             if len(stance_times) == 0:
-                if ref_leg in legs[-2:] and len(downs) + len(ups) > 0:
-                    # a rear leg can be held up (or down) for a whole bout: no complete steps, but not an error
-                    print('... ' + ref_leg + ' has no complete step in ' + steptracking_sheet + ' (held up or down): no steps for this leg')
+                # a leg can go without a complete step (down, up, down) in a short bout, and a rear leg can be held
+                # up (or down) for a whole bout: not an error, the other legs still count.
+                # No marks at all, or ups and downs that don't alternate, is a tracking problem (for legs 1 to 3)
+                if too_short or (ref_leg in legs[-2:] and len(downs) + len(ups) > 0):
+                    print('... ' + ref_leg + ' has no complete step in ' + steptracking_sheet + ': no steps for this leg')
                     continue
-                badLeg(ref_leg, movie_file)
-                return
+                badLeg(ref_leg, movie_file, steptracking_sheet)
             
             # if leg down the whole time, then downs = [0] and ups = [length_of_clip] 
             if len(downs) == 1 and len(ups) == 1:
@@ -126,6 +127,9 @@ def main(movie_file):
                                                         gait_cycles[i],duty_factors[i],mid_swings[i]])
                     data_for_steps.append(step_stats)
         
+    if not data_for_steps:
+        sys.exit('no leg has a complete step in ' + movie_file + ': nothing saved')
+
     # Convert the data into a pandas dataframe!
     columns = header.split(',')        
     step_data_df = pd.DataFrame([line.split(',') for line in data_for_steps], columns=columns)
@@ -295,9 +299,9 @@ def marksFingerprint(mov_data, pathstats_df):
     cruising = pathstats_df.loc[pathstats_df['path parameter'] == 'cruise bout timing', 'value'].values
     return clipSummary.fingerprint(marks, cruising[0] if len(cruising) and pd.notna(cruising[0]) else '')
 
-def badLeg(leg, movie_file):
-    print('\n **** No data for ' + leg + ' ****')
-    print(' **** steptracking is problematic in ' + movie_file + ' ****\n')
+def badLeg(leg, movie_file, steptracking_sheet):
+    ''' stop, so that trackBatch lists this clip as a problem (no results are saved for it) '''
+    sys.exit('steptracking is problematic for ' + leg + ' in ' + steptracking_sheet + ' of ' + movie_file + ': nothing saved')
 
 def getStepTrackingBouts(excel_file, steptracking_sheets):
 
@@ -398,6 +402,8 @@ def getOffsets(step_df, steptracking_bouts):
             swing_starts[step] = np.append(swing_starts[step], float(swing_start_array[i]))
     # print(swing_starts) # testing
     
+    no_swings = np.array([])  # for legs with no complete steps in this clip
+
     # get dictionaries of anterior and opposite legs
     opposite_dict, anterior_dict = gaitFunctions.getOppAndAntLeg()
     
@@ -426,7 +432,7 @@ def getOffsets(step_df, steptracking_bouts):
         # for all LEFT legs, enter time of next swing of opposite leg (if available)
         if 'L' in leg:
             opposite_leg = opposite_dict[leg]
-            opposite_swings = swing_starts[opposite_leg]
+            opposite_swings = swing_starts.get(opposite_leg, no_swings)
             next_opposite_swing = get_next_event(swing_time, opposite_swings)
             if next_opposite_swing > 0 and next_opposite_swing <= bout_end:
                 contralateral_offsets[i] = next_opposite_swing - swing_time
@@ -435,7 +441,7 @@ def getOffsets(step_df, steptracking_bouts):
         # for 2nd pair and 3rd pair, enter time of next swing of adjacent anterior leg 
         if '2' in leg or '3' in leg:
             anterior_leg = anterior_dict[leg]
-            anterior_swings = swing_starts[anterior_leg]
+            anterior_swings = swing_starts.get(anterior_leg, no_swings)
             next_anterior_swing = get_next_event(swing_time, anterior_swings)
             if next_anterior_swing > 0 and next_anterior_swing <= bout_end:
                 anterior_offsets[i] = next_anterior_swing - swing_time
@@ -445,12 +451,12 @@ def getOffsets(step_df, steptracking_bouts):
         # THEN get next time of 1st leg on same side
         if '3' in leg:
             second_leg = anterior_dict[leg]
-            second_leg_swings = swing_starts[second_leg]
+            second_leg_swings = swing_starts.get(second_leg, no_swings)
             next_second_leg_swing = get_next_event(swing_time, second_leg_swings)
             # print(leg,swing_time,second_leg,next_second_leg_swing) # testing OK
             if next_second_leg_swing > 0 and next_second_leg_swing <= bout_end:
                 first_leg = anterior_dict[second_leg]
-                first_leg_swings = swing_starts[first_leg]
+                first_leg_swings = swing_starts.get(first_leg, no_swings)
                 next_first_leg_swing = get_next_event(next_second_leg_swing, first_leg_swings)
                 # print(leg,swing_time,second_leg,next_second_leg_swing,first_leg,next_first_leg_swing) # testing OK
                 if next_first_leg_swing > 0 and next_first_leg_swing <= bout_end:
