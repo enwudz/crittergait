@@ -747,7 +747,8 @@ class FrameStepper:
 
     def drawLegLabel(self, picture):
         ''' the current leg's name beside the animal, on that leg's side and at about its height.
-        In a box (the color of the triangles in the step diagram) on a frame with something to check in this leg '''
+        With a dot (the color of the triangles in the step diagram) on a frame with something to check in this leg:
+        to the left of the name for left legs, to the right for right legs '''
         if self.centers is None or not self.body_length > 0:
             return
         height, width = picture.shape[:2]
@@ -769,13 +770,15 @@ class FrameStepper:
         out = out / np.linalg.norm(out)
         size, thick = 1.5 * self.ui, int(round(4 * self.ui))
         w, h = cv2.getTextSize(self.leg, FONT, size, thick)[0]
-        pad = int(round(11 * self.ui))   # from the letters to the box
-        x, y = x + out[0] * (w / 2 + pad), y + out[1] * (h / 2 + pad)   # centre of the label: the box starts at the spot
-        edge = pad + thick
-        x = int(min(max(x - w / 2, edge), width - w - edge))
+        x, y = x + out[0] * w / 2, y + out[1] * h / 2   # centre of the label: its near edge is at the spot
+        radius = int(round(7 * self.ui))
+        gap = int(round(18 * self.ui))   # from the letters to the centre of the dot
+        edge = 2 * thick
+        room = edge + gap + radius   # beside the label, for the dot
+        x = int(min(max(x - w / 2, room), width - w - room))
         y = int(min(max(y + h / 2, h + edge), height - edge))
         if any(leg == self.leg and self.frameOf(t) == self.position for leg, t, _ in self.flags):
-            cv2.rectangle(picture, (x - pad, y - h - pad), (x + w + pad, y + pad), CHECK, thick, cv2.LINE_AA)
+            cv2.circle(picture, (x - gap if side < 0 else x + w + gap, y - h // 2), radius, CHECK, -1, cv2.LINE_AA)
         cv2.putText(picture, self.leg, (x, y), FONT, size, (255, 255, 255), 3 * thick, cv2.LINE_AA)
         cv2.putText(picture, self.leg, (x, y), FONT, size, self.stateColor(), thick, cv2.LINE_AA)
 
