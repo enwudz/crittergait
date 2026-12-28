@@ -26,11 +26,12 @@ How it works: remove the background, turn the animal head-right, straighten its 
 midline and scale it to body length. A small neural network then reads each side of the body (right side
 mirrored) and gives, for every frame, the chance that each leg is on the ground. Downs and ups are where
 that chance switches. It learned from hand-tracked H. exemplaris, Milnesium, Ramazzottius b1 and
-Pseudechiniscus, filmed at 22 frames per second; Minibiotus has its own version, which also learned from Minibiotus.
+Pseudechiniscus, filmed at 22 frames per second. Minibiotus has its own version, which also learned from Minibiotus,
+and so does Diphascon (the Minibiotus version, which then also learned from Diphascon).
 
-Rear legs with the separate leg 4 model (Minibiotus): it sees only the rear end, enlarged, with the frames
-just before and after drawn in the same place, so that a claw that is planted stays still. Its chance of
-stance is averaged with that of the tracker for all legs.
+Rear legs with a separate leg 4 model (Minibiotus and Diphascon, each its own): it sees only the rear end,
+enlarged, with the frames just before and after drawn in the same place, so that a claw that is planted stays
+still. Its chance of stance is averaged with that of the tracker for all legs.
 
 Each mark, and each stretch between marks, also gets a doubt score: the chance that the mark is more than
 2 frames off, or that a step was missed there, learned by comparing the tracker with marks made by hand in
@@ -60,7 +61,10 @@ GENERAL_VERSION = VERSION + ', switch cost 0.75'   # up to Dec 27 2026 the cost 
 #### the settings of each species ############################################
 # To add a species: hand-track 3 animals, test, then add a row (and its model file, if it has its own).
 
-GENERAL, MINIBIOTUS, LEG4 = [os.path.join(HERE, 'autoStepper_model' + name + '.npz') for name in ['', '_minibiotus', '_leg4']]
+GENERAL, MINIBIOTUS, LEG4, DIPHASCON, LEG4_DIPHASCON = [
+    os.path.join(HERE, 'autoStepper_model' + name + '.npz')
+    for name in ['', '_minibiotus', '_leg4', '_diphascon', '_leg4_diphascon']]
+LEG4_MODELS = [LEG4, LEG4_DIPHASCON]
 
 Settings = collections.namedtuple('Settings', [
     'names',         # words that the species (or folder) name starts with or contains, in small letters
@@ -88,6 +92,10 @@ SPECIES = {
     # the doubt score has not learned from Minibiotus: scored like H. exemplaris (tested Dec 25 2026)
     'Minibiotus':      Settings(['minibiotus'], VERSION + ' Minibiotus 1 + leg 4 model 1', MINIBIOTUS, 1., .073,
                                 'H. exemplaris', LEG4, .25, .15, timing_checks=False),   # Ian's choice, Dec 26 2026
+    # tested on 3 animals (Dec 28 2026), each left out of training in turn: 97% of the marks made by hand are found
+    # within 2 frames in legs 1-3, 99% in leg 4. Settings as for Minibiotus
+    'Diphascon':       Settings(['diphascon'], VERSION + ' Diphascon 1 + leg 4 model 1', DIPHASCON, 1., .073,
+                                'H. exemplaris', LEG4_DIPHASCON, .25, .15, timing_checks=False),
 }
 SPECIES_FILE = 'tracker_species.txt'   # one line: the species of the clips in this folder, for clips labelled 'tardigrade'
 NOT_A_SPECIES = ['', 'nan', 'none', 'unknown', 'tardigrade']   # species in the identity sheet that say nothing
@@ -393,7 +401,7 @@ def marks(P, fps, settings=SPECIES['H. exemplaris']):
         for l in range(4):
             leg4 = l == 3 and settings.leg4_switch_cost is not None
             st = _path(P[:, s, l], settings.leg4_switch_cost if leg4 else settings.switch_cost)
-            shortest = (.045, .045) if l == 3 and settings.leg4 == LEG4 else (.09, .12)   # swing, stance (s)
+            shortest = (.045, .045) if l == 3 and settings.leg4 in LEG4_MODELS else (.09, .12)   # swing, stance (s)
             for val, mn in ((0, round(shortest[0] * fps)), (1, round(shortest[1] * fps))):
                 ch = np.r_[0, np.where(np.diff(st))[0] + 1, len(st)]
                 for a, b in zip(ch[1:-2], ch[2:-1]):
@@ -545,8 +553,8 @@ def trackBout(movie_file, info, bg, start, end, settings, rng=None):
     pictures, speed, pose = head_right(movie_file, info, bg, f0, f1, with_pose=True)
     line = midline(pictures, fps)
     chance = stance_chance(W, straighten(pictures, fps, line), speed)
-    if settings.leg4 == LEG4:
-        chance[:, :, 3] = average_chance(chance[:, :, 3], rear_chance(loadModel(LEG4), rear_view(pose, line)))
+    if settings.leg4 in LEG4_MODELS:
+        chance[:, :, 3] = average_chance(chance[:, :, 3], rear_chance(loadModel(settings.leg4), rear_view(pose, line)))
     found = marks(chance, fps, settings)
     timeOf = lambda j: stepTime(times[min(f0 + j, len(times) - 1)])
     j0, j1 = inside[0] - f0, min(inside[-1] - f0 + 1, len(chance))
@@ -558,6 +566,10 @@ def trackBout(movie_file, info, bg, start, end, settings, rng=None):
         downs, ups = found[side, number]
         for kind, frames in [('down', downs), ('up', ups)]:
             feet[leg + '_' + kind] = [timeOf(j) for j in frames if j0 <= j < j1]
+        if not feet[leg + '_down'] and not feet[leg + '_up']:
+            # one state for the whole bout, such as a leg 4 held up: mark it on the first frame, or the leg looks untracked
+            state = '_down' if np.median(chance[j0:j1, side, number]) > .5 else '_up'
+            feet[leg + state] = [timeOf(j0)]
         doubts[leg] = legDoubts(W, chance[:, side, number], downs, ups, j0, j1, leg, settings.doubt_group)
     rng = rng or np.random.default_rng()
     checks = [dict(number=i + 1, leg=leg, time=timeOf(places[0]['frame']), question=question(places, timeOf),

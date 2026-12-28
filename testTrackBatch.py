@@ -210,10 +210,11 @@ def testSettings():
     ''' every species gets its own settings, and none is tracked with those of another '''
     for name, row in [('exemplaris', 'H. exemplaris'), ('Minibiotus sp. a', 'Minibiotus'), ('Milnesium_unknown', 'Milnesium'),
                       ('Ramazzottius sp. b1', 'Ramazzottius'), ('Pseudechiniscus sp. a', 'Pseudechiniscus'),
-                      ('Echiniscus sp. b', None), ('Diphascon sp. a', None), ('Macrobiotus sp. a', None), ('tracking_in_progress', None)]:
+                      ('Echiniscus sp. b', None), ('Diphascon sp. a', 'Diphascon'), ('Macrobiotus sp. a', None), ('tracking_in_progress', None)]:
         assert autoStepper.rowOf(name) == row, name
     for settings in autoStepper.SPECIES.values():
-        assert os.path.exists(settings.model) and settings.leg4 in ['same', 'by hand', autoStepper.LEG4]
+        assert os.path.exists(settings.model) and (settings.leg4 in ['same', 'by hand'] or
+                                                    settings.leg4 in autoStepper.LEG4_MODELS and os.path.exists(settings.leg4))
     folder = os.path.abspath('Minibiotus sp. a')
     os.makedirs(folder, exist_ok=True)
     clip = os.path.join(folder, CLIP + '.mp4')
