@@ -788,11 +788,12 @@ class FrameStepper:
         width = self.width
         if self.LEG_LABEL:
             self.drawLegLabel(picture)
-        if self.show_help:
-            self.drawHelp(picture, self.ui)
         pixels = picture.shape[1]
-        cv2.imshow(self.window, np.vstack([fitWidth(self.drawBanner(width), pixels, self.ui), picture,
-                                           fitWidth(self.drawDiagram(width), pixels, self.ui)]))
+        whole = np.vstack([fitWidth(self.drawBanner(width), pixels, self.ui), picture,
+                           fitWidth(self.drawDiagram(width), pixels, self.ui)])
+        if self.show_help:
+            self.drawHelp(whole, self.ui)
+        cv2.imshow(self.window, whole)
 
     def drawBanner(self, width):
         banner = np.full((self.banner_height, width, 3), 255, np.uint8)
@@ -827,13 +828,15 @@ class FrameStepper:
         return banner
 
     def drawHelp(self, picture, k=1):
-        ''' k = pixels per point '''
-        top, line, size, margin = 20, 29, 0.58, 14
+        ''' on the whole window (picture). k = pixels per point '''
+        line, size, margin = 29, 0.58, 14
         # the box fits the longest line; smaller text if the picture is too narrow for it
         widest = max(cv2.getTextSize(text, FONT, size, 2)[0][0] for text in HELP)  # in points
         room = picture.shape[1] / k - 16 - 16 - 2 * margin
         if widest > room:
             line, size, widest = line * room / widest, size * room / widest, room
+        # just below the banner, or higher up if the last lines would not fit in the window
+        top = max(4, min(self.banner_height + 20, picture.shape[0] / k - line * len(HELP) - 22))
         right = (16 + 2 * margin + widest) * k
         cv2.rectangle(picture, (int(16 * k), int(top * k)), (int(right), int((top + line * len(HELP) + 18) * k)), DARK, -1)
         for i, text in enumerate(HELP):
