@@ -75,6 +75,7 @@ The menu is in three sections. For each step it shows how many clips (or bouts) 
      k  stepChecker    quick check of automatic steps, then approve
      7  frameStepper   record leg up/down times in the chosen bouts
      m  leg4Length     mark leg 4 at full stretch: crease, then tip
+     b  bodyLength     body length by hand, where leg 4 is marked
      8  analyzeSteps   step timing and gait styles
 
      g  plotClip       look at the steps: steps, coordination, gaits
@@ -124,7 +125,7 @@ The full pipeline, every setting, the tracking statuses and the known limits are
 | Run everything | `trackBatch.py` |
 | Prepare videos | `clipMarker.py` (mark clips in the video, with suggestions), `splitMovie.py`, `timeStamper.py`, `initializeClip.py` |
 | Track the path | `autoTracker.py`, `clickerTracker.py`, `analyzeTrack.py` |
-| Measure the animal | `manualCritterMeasurement.py` (one clip; frame chosen automatically), `measureImage.py` |
+| Measure the animal | `manualCritterMeasurement.py` (one clip, or with `bodies`: the body length of many clips; frame chosen automatically), `measureImage.py` |
 | Steps and coordination | `cruiseSummaries.py` (choose bouts; with `progress`: strides tracked and possible per animal), `autoStepper.py` and `stepChecker.py` (automatic, then a quick check), `frameStepper.py`, `analyzeSteps.py`, `leg4Length.py`, `leg4Engagement.py` (bouts where leg 4 floats or drags), `coordination.py` |
 | Combine and compare | `combineClips.py`, `critterPortraits.py` (one picture per animal), `compareGroups.py` |
 | Plots and movies | `plotClip.py`, `demoTracking.py`, `rotaZoomer.py`, `legAnimator.py`, `makeMovieFromImages.py` |

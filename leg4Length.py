@@ -56,7 +56,8 @@ stretched. There you mark the left and then the right leg in the same picture, f
 the two lift-offs come next; the window says so.
 
 Saved in leg4_length (by hand) or leg4_length_auto: the length of each leg and their mean, in pixels, um and body lengths
-(body length = the manual length if there is one, else the tracked length), how it was measured,
+(body length by hand = the one in sheet body_length (trackBatch step b), else the manual length in path_stats, else the
+tracked length; automatic: never the one in body_length), how it was measured,
 and anything to check. The measured steps are listed next to it. A picture for checking is saved
 as leg_measures/<clip>_leg4_length.jpg (or _leg4_length_auto.jpg). Measuring a clip again first copies
 the old sheet to leg_measures/<clip>_leg4_length_before_<date>.csv. Automatic lengths that an older
@@ -565,6 +566,7 @@ def measured(excel, automatic=False):
 KINDS = ['beyond trunk', 'beyond gap', 'beyond crease']
 CREASE_ENDS = ['crease x1', 'crease y1', 'crease x2', 'crease y2']
 UNITS = ['body lengths', 'um', 'pixels']
+BODY = 'body length (um)'
 
 
 def lengthName(leg, kind, unit):
@@ -617,10 +619,37 @@ def save(movie, excel, info, steps, method, problems=(), sheet=SHEET):
     return df
 
 
+def rescale(book, length, source):
+    '''
+    a new body length (pixels) for the lengths marked by hand, in an open workbook (openpyxl): works out the
+    rows in body lengths again from the rows in pixels. The marks do not change. False if there are none
+    '''
+    if SHEET not in book.sheetnames:
+        return False
+    page = book[SHEET]
+    header = [cell.value for cell in page[1]]
+    if 'measure' not in header or 'value' not in header:
+        return False
+    name, value = header.index('measure') + 1, header.index('value') + 1
+    cells = {page.cell(r, name).value: page.cell(r, value) for r in range(2, page.max_row + 1) if page.cell(r, name).value}
+    if cells.get('method') is not None and cells['method'].value == 'automatic':   # from an older version
+        return False
+    for measure, cell in cells.items():
+        pixels = cells.get(measure.replace('(body lengths)', '(pixels)'))
+        if measure.endswith('(body lengths)') and pixels is not None and pixels.value is not None:
+            cell.value = float(pixels.value) / length
+    if 'body length (pixels)' in cells:
+        cells['body length (pixels)'].value = length
+    if 'body length from' in cells:
+        cells['body length from'].value = source
+    return True
+
+
 def combineLengths(clips):
     '''
     for combineClips. clips: [(clip name, individual id, excel file)]. Returns one row per clip and one
-    row per individual: each leg's mean over the clips, and the mean of the two legs. Lengths marked by
+    row per individual: each leg's mean over the clips, and the mean of the two legs, and the body length
+    that goes with the lengths marked by hand. Lengths marked by
     hand (beyond crease) and automatic lengths (beyond trunk, beyond gap) are in their own columns
     '''
     lengths = [lengthName(leg, kind, unit) for kind in reversed(KINDS) for unit in UNITS[:2] for leg in ('L4', 'R4', 'mean')]
@@ -635,6 +664,9 @@ def combineLengths(clips):
             found = {c: pd.to_numeric(values[c], errors='coerce') for c in lengths if c in values}
             row.update({c: v for c, v in found.items() if np.isfinite(v)})
             row.update({leg + ' steps ' + how: pd.to_numeric(values.get(leg + ' steps'), errors='coerce') for leg in ('L4', 'R4')})
+            if how == 'by hand':
+                pixels, scale = [pd.to_numeric(values.get(c), errors='coerce') for c in ('body length (pixels)', 'scale (pixels per mm)')]
+                row.update({BODY: 1000 * pixels / scale if scale > 0 else np.nan, 'body length from': values.get('body length from')})
             methods.append(str(values.get('method')))
             if isinstance(values.get('check'), str) and values['check']:
                 checks.append(how + ': ' + values['check'])
@@ -642,7 +674,7 @@ def combineLengths(clips):
             rows.append({**row, 'method': ' + '.join(methods), 'check': '; '.join(checks)})
     if not rows:
         return pd.DataFrame(), pd.DataFrame()
-    per_clip = pd.DataFrame(rows, columns=['clip', 'individual'] + lengths + steps + ['method', 'check'])
+    per_clip = pd.DataFrame(rows, columns=['clip', 'individual'] + lengths + steps + [BODY, 'body length from', 'method', 'check'])
     groups = per_clip.groupby('individual')
     per_animal = groups[lengths].mean()
     for kind in KINDS:
@@ -653,6 +685,8 @@ def combineLengths(clips):
         legs = [leg + ' steps ' + how for leg in ('L4', 'R4')]
         per_animal['clips ' + how] = (per_clip[legs].fillna(0).sum(axis=1) > 0).groupby(per_clip['individual']).sum()
         per_animal[legs] = groups[legs].sum()
+    per_animal[BODY] = groups[BODY].mean()
+    per_animal['body length from'] = groups['body length from'].agg(lambda x: ' + '.join(sorted(set(x.dropna().astype(str)))))
     checks = []
     for _, row in per_animal.iterrows():
         found = []
@@ -911,6 +945,10 @@ def measureHand(movie):
         return 'no data', str(problem)
     result = marker.run()
     if result == 'save':
+        from manualCritterMeasurement import handBodyLength, BODY_SHEET
+        body = handBodyLength(excel)
+        if body is not None:
+            info.update(length=body, length_from='hand (' + BODY_SHEET + ' sheet)')
         save(movie, excel, info, marker.done, 'by hand, both legs before a hop' if marker.together else 'by hand')
         savePicture(movie, [[im for leg, im in marker.pictures if leg == side] for side in ('L4', 'R4')])
     return result, ''

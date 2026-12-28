@@ -23,7 +23,8 @@ Combine the data from every clip in this folder into one excel file,
                      others, scaled to body length; see legMeasure.combineMeasures)
     leg4_length      one row per clip: length of the rear legs at full stretch, without claws
                      (leg4Length.py. By hand: beyond crease, the one to compare taxa with.
-                     Automatic: beyond trunk and beyond gap)
+                     Automatic: beyond trunk and beyond gap). With the body length used for the hand
+                     lengths, and where it comes from (body length from: hand or tracked)
     leg4_engagement  one row per tracked bout: are the rear legs used for walking, or do they float or drag
                      (leg4Engagement.py)? Bouts where they are not used are left out of everything
                      about the timing of the special legs (step_summaries, gait_summaries, coordination).

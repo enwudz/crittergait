@@ -91,6 +91,7 @@ def read(movie_file, excel_file):
             status['tracked'] = 'xcoords' in next(iter(book.rows('pathtracking', 1)), ())
         path_stats = pairs(book, 'path_stats')
         status['measured'] = number(path_stats.get('manual length (pixels)')) > 0
+        status['body_measured'] = status['measured'] or 'body_length' in sheets   # manualCritterMeasurement, bodies
         warning = str(path_stats.get('tracking warning') or '').strip()
         if warning not in ['', 'nan']:   # a bad track (analyzeTrack): track it again by clicking
             status['flagged'], status['warning'] = True, warning
