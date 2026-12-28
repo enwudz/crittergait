@@ -57,7 +57,8 @@ Short pieces (Dec 2026): bouts, segments and gaps shorter than MIN_PIECE_STRIDES
 (and MIN_PIECE seconds) are left out; already tracked bouts still count.
 Segments (Dec 2026): a cruise bout longer than one segment plus one gap (SEGMENT_STRIDES +
 GAP_STRIDES strides, using the animal's stride period) is split into segments of SEGMENT_STRIDES
-strides with GAP_STRIDES strides between them; the gaps are not tracked. Segments are chosen
+strides (at least MIN_PIECE seconds, for fast steppers) with GAP_STRIDES strides between
+them; the gaps are not tracked. Segments are chosen
 one per bout first (the segment of each bout closest to the average speed, bouts in the order
 above), then a second per bout, and so on, so the strides are spread over as many bouts and
 clips as possible. Each segment is its own row in the plan (and its own steptracking sheet).
@@ -293,6 +294,14 @@ def minPiece(period=None):
         return max(MIN_PIECE, MIN_PIECE_STRIDES * period)
     return MIN_PIECE
 
+def segmentLength(period, segment_strides=SEGMENT_STRIDES):
+    '''
+    length of a segment in seconds: segment_strides strides, but at least minPiece(period). In fast steppers
+    (4 strides in less than 3 s) the segments were shorter than the shortest piece worth tracking, so
+    makePlan left them out, and with them most of the animal's long bouts (Dec 28 2026)
+    '''
+    return max(segment_strides * period, minPiece(period))
+
 def segments(start, end, period, segment_strides=SEGMENT_STRIDES, gap_strides=GAP_STRIDES):
     '''
     a cruise bout as [(start, end)] segments of segment_strides strides with gap_strides strides
@@ -302,7 +311,7 @@ def segments(start, end, period, segment_strides=SEGMENT_STRIDES, gap_strides=GA
     '''
     if period is None or not (np.isfinite(period) and period > 0) or segment_strides <= 0:
         return [(start, end)]
-    length, gap = segment_strides * period, gap_strides * period
+    length, gap = segmentLength(period, segment_strides), gap_strides * period
     if end - start <= length + gap:
         return [(start, end)]
     # Dec 2026: keep away from the ends of the bout (the animal is just starting, stopping or turning
@@ -331,7 +340,7 @@ def restOfBout(start, end, period, taken, segment_strides=SEGMENT_STRIDES, gap_s
     '''
     if period is None or not (np.isfinite(period) and period > 0) or segment_strides <= 0:
         return [], []
-    length, gap, edge = segment_strides * period, gap_strides * period, EDGE_STRIDES * period
+    length, gap, edge = segmentLength(period, segment_strides), gap_strides * period, EDGE_STRIDES * period
     parts, lo = [], start + edge
     for s, e in sorted(taken):
         parts.extend(layOut(lo, s - gap, period, length, gap))
@@ -450,7 +459,7 @@ def makePlan(movie_files=None, min_seconds=MIN_SECONDS, max_seconds=MAX_SECONDS,
                     free = gaps(s, e, parts, min_piece) if parts != [(s, e)] else []
                 pieces = [(ps, pe, False) for ps, pe in parts] + [(ps, pe, True) for ps, pe in free]
                 for ps, pe, is_gap in pieces:
-                    if pe - ps < min_piece - 1e-6:
+                    if pe - ps < min_piece - .0015:  # the ends are rounded to .001 s
                         continue  # too short to be worth tracking (MIN_PIECE_STRIDES)
                     if not partly and any(ps < high and pe > low for low, high in tracked_ranges):
                         continue  # tracked already
