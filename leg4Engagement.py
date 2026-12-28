@@ -43,6 +43,14 @@ def boutRange(marks):
     times = [t for leg_state, found in marks.items() if leg_state[1:2] in '123' for t in found]
     return (min(times), max(times)) if len(times) >= MIN_MARKS else None
 
+def markRange(marks):
+    '''
+    the first and last mark of all legs. Leg 4 can step just before the first or after the last mark of legs 1-3:
+    those steps belong to the bout too, and have to be left out with it when leg 4 is not engaged (Dec 28 2026)
+    '''
+    times = [t for found in marks.values() for t in found]
+    return min(times), max(times)
+
 def legParts(marks, side, start, end):
     ''' stances and swings of one rear leg: [(seconds, is it a stance, is it whole)]. The first and last are cut off by the bout '''
     events = sorted([(t, True) for t in marks.get(side + '4_down', [])] + [(t, False) for t in marks.get(side + '4_up', [])])
@@ -101,7 +109,7 @@ def boutTable(movies, animals=None):
         every = np.concatenate([strides(marks) for _, _, marks, _ in bouts[animal]])
         stride = float(np.median(every)) if len(every) else np.nan
         for movie, sheet, marks, frame_time in bouts[animal]:
-            start, end = boutRange(marks)
+            start, end = markRange(marks)
             rows.append(dict(zip(COLUMNS, [animal, os.path.splitext(os.path.basename(movie))[0], sheet, start, end,
                                            *judge(marks, stride, frame_time)])))
     return rows

@@ -200,6 +200,11 @@ def testEngagement():
         assert [row['leg 4'] for row in rows] == [expected], name + ': ' + str(rows)
         share = leg4Engagement.notEngagedShare(rows)['20990101-s01-t01']
         assert np.isnan(share) if name == 'no marks' else share == (0 if name == 'walking' else 100)
+    # one leg tucked in (one up on the first frame), the other steps just before and after the marks of legs 1-3
+    makeClip(marks={'L4': ([.05, 1.1, 9.95], [.6, 1.6]), 'R4': ([], [.05])})
+    rows = leg4Engagement.boutTable([CLIP + '.mp4'])
+    assert rows[0]['leg 4'] == 'floating', str(rows)
+    assert leg4Engagement.inside([.05, 9.95], rows).all(), 'all steps of leg 4 belong to its bout: ' + str(rows)
 
 def testSettings():
     ''' every species gets its own settings, and none is tracked with those of another '''
