@@ -107,7 +107,8 @@ HELP = ['MARKING STEPS (one leg at a time)',
         'VIEW',
         '  v   rotated (head up) / whole frame      z   zoom (1.4, 1.0, 1.8, 2.6 body lengths)',
         '  s   save now     q / Esc   save and quit     h   hide this help',
-        'A leg that never moves: d on the first frame, u on the last.']
+        'A leg on the ground that never moves: d on the first frame, u on the last.',
+        'A leg held up or tucked in for the whole bout: only u, on the first frame.']
 
 #### loading and saving ######################################################
 
