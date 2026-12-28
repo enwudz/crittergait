@@ -329,6 +329,29 @@ def toyJob(movie, what):
     if what == 'fail':
         raise ValueError('went wrong')
 
+def testBodyLength():
+    ''' a body length by hand (step b) gets its own sheet: leg 4 lengths follow it, path_stats does not change '''
+    import leg4Length
+    import manualCritterMeasurement as mcm
+    clip = '20990103-s01-t01_000-010'
+    makeClip(clip)
+    movie, excel = clip + '.mp4', clip + '.xlsx'
+    assert mcm.bodiesToMeasure([movie]) == [], 'no leg 4 marks: nothing to measure'
+    rows = [('L4 beyond crease (body lengths)', .2), ('L4 beyond crease (pixels)', 20.), ('method', 'by hand'),
+            ('body length (pixels)', 100.), ('body length from', 'body length'), ('scale (pixels per mm)', 500.)]
+    with pd.ExcelWriter(excel, engine='openpyxl', mode='a') as writer:
+        pd.DataFrame(rows, columns=['measure', 'value']).to_excel(writer, index=False, sheet_name=leg4Length.SHEET)
+    assert mcm.bodiesToMeasure([movie]) == [movie]
+    before = {s: gaitFunctions.readSheet(excel, s) for s in ['path_stats', 'pathtracking', 'step_timing']}
+    path = pd.DataFrame({'times': [0., .1], 'lengths': 100.})
+    quiet(mcm.saveBody, movie, excel, path, 1, np.zeros((200, 200, 3), np.uint8), 80., ((10, 50), (90, 50)), (50, 50), 160)
+    for sheet, table in before.items():
+        assert table.equals(gaitFunctions.readSheet(excel, sheet)), sheet + ' should not change'
+    legs = gaitFunctions.readSheet(excel, leg4Length.SHEET)
+    values = dict(zip(legs['measure'], legs['value']))
+    assert abs(float(values['L4 beyond crease (body lengths)']) - .25) < 1e-9 and float(values['L4 beyond crease (pixels)']) == 20
+    assert mcm.handBodyLength(excel) == 80 and mcm.bodiesToMeasure([movie]) == []
+
 def testParallel():
     ''' several clips at once: one that fails does not stop the others '''
     readable, trackBatch.movieReadable = trackBatch.movieReadable, lambda movie: movie != 'broken.mp4'
@@ -347,7 +370,7 @@ def main():
     clipSummary.saveFolder = lambda: os.path.join(folder, 'saved')
     os.chdir(folder)
     try:
-        for test in [testSummaries, testOutOfDate, testShortBout, testEngagement, testSettings, testSaving, testUndo, testParallel]:
+        for test in [testSummaries, testOutOfDate, testShortBout, testEngagement, testSettings, testSaving, testUndo, testBodyLength, testParallel]:
             test()
             print('ok   ' + test.__name__)
     finally:

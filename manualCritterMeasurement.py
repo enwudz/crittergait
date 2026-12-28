@@ -5,6 +5,9 @@ Measure the length and width of an animal by hand, on a close-up of one video fr
 usage:
     python manualCritterMeasurement.py clip.mp4            measure the clip
     python manualCritterMeasurement.py clip.mp4 120        measure on frame 120
+    python manualCritterMeasurement.py bodies              only the body LENGTH, in every clip here with hand leg 4
+                                                           marks and no hand length yet (trackBatch step b; see below)
+    python manualCritterMeasurement.py bodies clip.mp4 ... only the body length, in these clips
 
 Which frame is measured:
     1. the frame number given (counting from 1), or else
@@ -22,6 +25,13 @@ Then analyze the path of the clip again (trackBatch step 5), so that its speeds 
 Other scripts (autoTracker, clickerTracker, rotaZoomer) call main() or
 measureClip(). Distances are in pixels: a micrometer image at the same magnification
 converts them to real distances.
+
+Body lengths of many clips (bodies, December 2026): one line per clip, from the tip of the head to the end of
+the body, without the hind legs. For leg 4 lengths in body lengths, and for body size. Saved in a sheet of its own
+(body_length), NOT as 'manual length (pixels)': that one changes the speeds in body lengths, the group cruise speed
+and the cruise bouts, and with only some clips of a species measured, two kinds of length would be mixed there.
+The leg 4 lengths marked by hand (sheet leg4_length) are worked out again with the new body length.
+In the window:  Enter = accept   r = redo   n = another frame   s = skip this clip   q = stop (run it again to carry on)
 """
 import os
 import cv2
@@ -32,6 +42,8 @@ import numpy as np
 import pandas as pd
 
 MEASURED_FOLDER = 'measured_frames'
+BODY_SHEET = 'body_length'
+SIZE_DIFFERENCE = .15   # hand and tracked body length differ by more than this fraction: say so
 
 def main(movie_file, frame_to_measure=-1, save=False):
     '''
@@ -127,7 +139,7 @@ def askForFrame(num_frames):
             pass
         print('==> please enter f, l, or a number from 1 to ' + str(num_frames))
 
-def chooseMeasurementFrame(pathtracking, frame_width, frame_height):
+def chooseMeasurementFrame(pathtracking, frame_width, frame_height, not_near=(), apart=10):
     '''
     Choose the frame to measure, from the tracking data (one row per frame).
     Returns the row number (0 = first frame of the movie).
@@ -141,6 +153,7 @@ def chooseMeasurementFrame(pathtracking, frame_width, frame_height):
       + fill / best fill   (fill = area / (length x width) of the outline:
                             high when straight, low when curled)
       + 0.5 x closeness to the center of the picture
+    not_near: frames shown already; the choice is at least 'apart' frames away from them (None if there is none left)
     '''
     lengths = pathtracking['lengths'].values.astype(float)
     widths = pathtracking['widths'].values.astype(float)
@@ -168,6 +181,10 @@ def chooseMeasurementFrame(pathtracking, frame_width, frame_height):
     center = 1 - np.hypot(x - frame_width / 2, y - frame_height / 2) / np.hypot(frame_width / 2, frame_height / 2)
     score = np.minimum(lengths / p95, 1) + fill / fill[stretched].max() + 0.5 * center
     score[~stretched] = -np.inf
+    for shown in not_near:
+        score[max(shown - apart + 1, 0):shown + apart] = -np.inf
+    if len(not_near) and not np.isfinite(score).any():
+        return None
     return int(np.argmax(score))
 
 def getFrame(movie_file, frame_index):
@@ -217,6 +234,106 @@ def saveMeasuredFrame(clip_name, frame, length_line, width_line, center, box_siz
     cv2.imwrite(os.path.join(MEASURED_FOLDER, clip_name + '_measured_lines.png'),
                 marked[y0:y0 + int(box_size), x0:x0 + int(box_size)])
 
+#### body length only, in many clips #########################################
+
+def handBodyLength(excel_file):
+    ''' the body length (pixels) in the body_length sheet, or None '''
+    df = gaitFunctions.readSheet(excel_file, BODY_SHEET)
+    if df is None or 'measure' not in df:
+        return None
+    value = pd.to_numeric(dict(zip(df['measure'], df['value'])).get('body length (pixels)'), errors='coerce')
+    return float(value) if value > 0 else None
+
+def bodiesToMeasure(movies):
+    ''' the clips with leg 4 marks by hand, but no body length by hand (in body_length or in path_stats) '''
+    import clipSummary
+    status = {m: (clipSummary.get(m) or {}).get('status', {}) for m in movies}
+    return [m for m in movies if status[m].get('legs_measured') and not status[m].get('body_measured')]
+
+def measureBody(movie_file, number=''):
+    '''
+    Measure the body length of one clip and save it (see the top of this file).
+    Returns ('save', 'skip', 'quit' or 'no data', message)
+    '''
+    excel_file = os.path.splitext(movie_file)[0] + '.xlsx'
+    clip_name = os.path.basename(os.path.splitext(movie_file)[0])
+    path = gaitFunctions.readSheet(excel_file, 'pathtracking')
+    if path is None or not {'xcoords', 'ycoords', 'lengths', 'widths', 'areas'} <= set(path.columns):
+        return 'no data', 'no tracked path'
+    vid = cv2.VideoCapture(movie_file)
+    frame_width, frame_height = int(vid.get(3)), int(vid.get(4))
+    vid.release()
+
+    shown = []
+    while True:
+        frame_index = chooseMeasurementFrame(path, frame_width, frame_height, shown)
+        if frame_index is None:   # all good frames were shown: start again with the best one
+            print(' ... no other good frame: back to the first one')
+            shown = []
+            continue
+        shown.append(frame_index)
+        frame = getFrame(movie_file, frame_index)
+        if frame is None:
+            return 'no data', 'could not read frame ' + str(frame_index + 1)
+        center = (path['xcoords'].values[frame_index], path['ycoords'].values[frame_index])
+        box_size = min(1.6 * path['lengths'].values[frame_index], max(frame_width, frame_height))
+        result = measureZoomed(frame, center, box_size, body_only=True,
+                               title=number + clip_name + '   frame ' + str(frame_index + 1))
+        if result != 'frame':
+            break
+    if isinstance(result, str):
+        return result, ''
+    length, line = result
+    return 'save', saveBody(movie_file, excel_file, path, frame_index, frame, length, line, center, box_size)
+
+def saveBody(movie_file, excel_file, path, frame_index, frame, length, line, center, box_size):
+    ''' the body length -> sheet body_length, a picture, and the leg 4 lengths in body lengths. Returns a message '''
+    import leg4Length
+    clip_name = os.path.basename(os.path.splitext(movie_file)[0])
+    scale = float(pd.to_numeric(loadPathStats(excel_file).get('scale'), errors='coerce'))
+    tracked = float(np.nanmedian(path['lengths'].values))
+    rows = [('body length (pixels)', round(length, 2)), ('body length (um)', 1000 * length / scale if scale > 0 else np.nan),
+            ('tracked length (pixels)', tracked), ('hand / tracked', round(length / tracked, 4)),
+            ('frame', frame_index + 1), ('time (s)', float(path['times'].values[frame_index]))]
+    rows += [(name, round(float(v), 1)) for name, v in zip(['head x', 'head y', 'rear x', 'rear y'], [v for point in line for v in point])]
+    rows += [('scale (pixels per mm)', scale), ('measured on', pd.Timestamp.now().strftime('%Y-%m-%d'))]
+
+    folder = os.path.join(os.path.dirname(movie_file), MEASURED_FOLDER)
+    os.makedirs(folder, exist_ok=True)
+    before = pd.Timestamp.now().strftime('_before_%Y%m%d_%H%M%S.csv')
+    old = gaitFunctions.readSheet(excel_file, BODY_SHEET)
+    if old is not None:   # measured before: keep the old one
+        old.to_csv(os.path.join(folder, clip_name + '_body_length' + before), index=False)
+    with gaitFunctions.excelWriter(excel_file, engine='openpyxl', mode='a', if_sheet_exists='replace') as writer:
+        pd.DataFrame(rows, columns=['measure', 'value']).to_excel(writer, index=False, sheet_name=BODY_SHEET)
+        rescaled = leg4Length.rescale(writer.book, length, 'hand (' + BODY_SHEET + ' sheet)')
+
+    marked = frame.copy()
+    p1, p2 = [tuple(int(round(v)) for v in point) for point in line]
+    cv2.line(marked, p1, p2, (0, 200, 0), max(2, int(box_size / 300)))
+    y0, x0 = [max(int(c - box_size / 2), 0) for c in (center[1], center[0])]
+    cv2.imwrite(os.path.join(folder, clip_name + '_body_length.png'), marked[y0:y0 + int(box_size), x0:x0 + int(box_size)])
+
+    text = '{:.0f} pixels'.format(length) + (', {:.0f} um'.format(1000 * length / scale) if scale > 0 else '') + \
+           ' ({:+.1f}% compared with the tracked length)'.format(100 * (length / tracked - 1))
+    if abs(length / tracked - 1) > SIZE_DIFFERENCE:
+        text += '   check: that is a big difference'
+    return text + ('' if rescaled else '   (no leg 4 lengths by hand in this clip)')
+
+def measureBodies(movies):
+    ''' the body length of each clip, one after the other. Returns {movie: (result, message)} '''
+    print('\nBody length in {} clip{}: drag a line from the tip of the head to the end of the body, without the hind legs'.format(
+        len(movies), '' if len(movies) == 1 else 's'))
+    results = {}
+    for i, movie in enumerate(movies):
+        results[movie] = measureBody(movie, '{} of {}   '.format(i + 1, len(movies)))
+        result, message = results[movie]
+        print('{} of {}  {}: {}'.format(i + 1, len(movies), os.path.basename(movie), message if result == 'save' else
+              {'skip': 'skipped', 'quit': 'stopped', 'no data': 'not measured: ' + message}[result]), flush=True)
+        if result == 'quit':
+            break
+    return results
+
 #### the close-up measuring window ##########################################
 
 def putFitted(image, text, y, font_scale, color, thickness, margin=15):
@@ -228,7 +345,7 @@ def putFitted(image, text, y, font_scale, color, thickness, margin=15):
         font_scale = font_scale * available / text_width
     cv2.putText(image, text, (margin, y), font, font_scale, color, thickness, cv2.LINE_AA)
 
-def measureZoomed(frame, center, box_size, title='', max_display=900):
+def measureZoomed(frame, center, box_size, title='', max_display=900, body_only=False):
     '''
     Measure the LENGTH, then the WIDTH, of an animal on a close-up of one frame.
 
@@ -236,6 +353,8 @@ def measureZoomed(frame, center, box_size, title='', max_display=900):
     center : (x, y) of the animal in the frame (pixels)
     box_size : side of the square around the animal to show (pixels, full size)
     title : shown at the top of the window (e.g. the clip name)
+    body_only : only the LENGTH, without the hind legs, with two more keys: n = another frame, q = stop.
+        Returns (length, length_line), or 'skip', 'frame' or 'quit'
 
     In the window: drag a line (mouse), then
         Enter or d = accept this line    r = redo this line    s = skip this clip
@@ -257,8 +376,13 @@ def measureZoomed(frame, center, box_size, title='', max_display=900):
 
     results = {}
     window = 'measure the animal'
-    for part, color, hint in [('length', (0, 160, 0), 'drag from the tip of the head to the end of the body'),
-                              ('width', (180, 0, 180), 'drag across the widest part of the body')]:
+    parts = [('length', (0, 160, 0), 'drag from the tip of the head to the end of the body'),
+             ('width', (180, 0, 180), 'drag across the widest part of the body')]
+    keys = 'Enter = accept    r = redo    s = skip this clip'
+    if body_only:
+        parts = [('length', (0, 160, 0), 'tip of the head to the end of the body, NOT the hind legs')]
+        keys = 'Enter = accept   r = redo   n = another frame   s = skip   q = stop'
+    for part, color, hint in parts:
         state = {'start': None, 'end': None, 'dragging': False}
 
         def onMouse(event, x, y, flags, param):
@@ -278,7 +402,7 @@ def measureZoomed(frame, center, box_size, title='', max_display=900):
             cv2.rectangle(shown, (0, 0), (shown.shape[1], 150), (255, 255, 255), -1)
             putFitted(shown, title, 40, 1.0, (0, 0, 0), 2)
             putFitted(shown, part.upper() + ': ' + hint, 88, 1.1, color, 3)
-            putFitted(shown, 'Enter = accept    r = redo    s = skip this clip', 132, 0.9, (80, 80, 80), 2)
+            putFitted(shown, keys, 132, 0.9, (80, 80, 80), 2)
             if state['start'] is not None and state['end'] != state['start']:
                 cv2.line(shown, state['start'], state['end'], color, 3)
                 d = math.dist(toFrame(state['start']), toFrame(state['end']))
@@ -300,14 +424,25 @@ def measureZoomed(frame, center, box_size, title='', max_display=900):
             elif key in [ord('s'), ord('q'), 27]:
                 cv2.destroyAllWindows()
                 cv2.waitKey(1)
-                return None
+                return None if not body_only else 'skip' if key == ord('s') else 'quit'
+            elif body_only and key == ord('n'):
+                return 'frame'
     cv2.destroyAllWindows()
     cv2.waitKey(1)
 
     lines = {part: (toFrame(line[0]), toFrame(line[1])) for part, (line, color) in results.items()}
+    if body_only:
+        return math.dist(*lines['length']), lines['length']
     return (math.dist(*lines['length']), math.dist(*lines['width']), lines['length'], lines['width'])
 
 if __name__== "__main__":
+
+    if sys.argv[1:2] == ['bodies']:
+        import trackBatch
+        movies = sys.argv[2:] or bodiesToMeasure(trackBatch.clips())
+        done = measureBodies(movies) if movies else {}
+        sys.exit('\n{} of {} clips measured'.format(sum(r[0] == 'save' for r in done.values()), len(movies)) if movies else
+                 'No clips here with hand leg 4 marks and no hand body length')
 
     if len(sys.argv) > 1:
         movie_file = sys.argv[1]

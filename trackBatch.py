@@ -28,6 +28,8 @@ The menu has three sections:
         m (leg4Length) is for the rear legs, at full stretch: you trace the crease and click the
         tip, in each clip with steps (one clip per animal for H. exemplaris and Ramazzottius).
         For those two it then offers to add the automatic lengths, which need no windows
+        b (manualCritterMeasurement) is for the body length by hand, without the hind legs, one line per clip:
+        for leg 4 lengths and body size only. It does not change speeds or cruise bouts
 r runs everything that does not need you, one step after another: track new clips, analyze their paths, track
 the steps in the bouts of the plan, analyze steps. Then it lists what waits for you.
 
@@ -88,7 +90,7 @@ def inFolder(folder):
 #### what has been done for each clip #######################################
 
 NOT_DONE = {'excel': False, 'tracked': False, 'analyzed': False, 'measured': False, 'steps': False,
-            'steps_analyzed': False, 'steps_current': False, 'legs_measured': False, 'legs_auto': False,
+            'steps_analyzed': False, 'steps_current': False, 'legs_measured': False, 'legs_auto': False, 'body_measured': False,
             'step_sheets': [], 'flagged': False, 'warning': '', 'track_ok': False}
 
 def clipStatus(movie_file):
@@ -160,6 +162,7 @@ STEPS = [
     ('k', 'stepChecker.py', 'stepChecker', 'quick check of automatic steps, then approve', STEPPING, clips, 'steps', 'analyzed'),
     ('7', 'frameStepper.py', 'frameStepper', 'record leg up/down times in the chosen bouts', STEPPING, clips, 'steps', 'analyzed'),
     ('m', 'leg4Length.py', 'leg4Length', 'mark leg 4 at full stretch: crease, then tip', STEPPING, clipsWithSteps, 'legs_measured', 'steps'),
+    ('b', 'manualCritterMeasurement.py', 'bodyLength', 'body length by hand, where leg 4 is marked', STEPPING, clips, 'body_measured', 'tracked'),
     ('8', 'analyzeSteps.py', 'analyzeSteps', 'step timing and gait styles', STEPPING, clips, 'steps_current', 'steps'),
     ('g', 'plotClip.py', 'plotClip', 'look at the steps: steps, coordination, gaits', STEPPING, clips, None, 'steps_analyzed'),
 ]
@@ -199,6 +202,9 @@ def filesToDo(step, files):
     if script == 'leg4Length.py':  # one clip per animal in some taxa
         import leg4Length
         return leg4Length.toMark(files, [f for f in files if clipStatus(f)[done_key]])
+    if script == 'manualCritterMeasurement.py':  # only needed where leg 4 was marked by hand
+        import manualCritterMeasurement
+        return manualCritterMeasurement.bodiesToMeasure(files)
     return [f for f in files if needsStep(f, done_key, needs_key)]
 
 def animalsNotInPlan(files):
@@ -318,6 +324,8 @@ def mainMenu():
                 flagged = sum(clipStatus(f)['flagged'] for f in files)
                 note = (str(flagged) + ' flagged bad track' + ('s' if flagged > 1 else '')) if flagged else ''
                 todo = flagged  # suggest it only for flagged clips (untracked clips go to autoTracker first)
+            elif script == 'manualCritterMeasurement.py':
+                note = (str(todo) + ' to measure') if todo else ''
             elif done_key is None:
                 note = (str(todo) + ' waiting') if todo else ''
             else:
@@ -404,6 +412,8 @@ def chooseFiles(step, one_only=False):
                 line += '   (needs ' + needs_key.replace('_', ' ') + ' first)'
             elif script == 'leg4Length.py':
                 line += '   <- to mark' if f in needed else '   (one clip per animal is enough)'
+            elif script == 'manualCritterMeasurement.py':
+                line += '   <- to measure' if f in needed else '   (no leg 4 marks by hand)'
         print(line)
 
     if one_only:
@@ -517,6 +527,10 @@ def runStep(step):
 
     if script == 'leg4Length.py':  # by hand: q there stops the batch, k skips a clip
         runLegLengths(selected)
+        return
+
+    if script == 'manualCritterMeasurement.py':
+        runBodyLengths(selected)
         return
 
     # questions for the whole batch, asked before it starts
@@ -757,6 +771,23 @@ def runLegLengths(files):
     if any(r[0] == 'quit' for r in results.values()):
         return
     offerAutoLengths()
+
+def runBodyLengths(files):
+    ''' the body length by hand in these clips (manualCritterMeasurement.measureBodies) '''
+    import manualCritterMeasurement
+    again = [f for f in files if clipStatus(f)['body_measured']]
+    if again and not askYesNo('\n' + str(len(again)) + ' of these clips already ' + ('has' if len(again) == 1 else 'have') +
+                              ' a body length by hand. Measure them again?', default=False):
+        files = [f for f in files if f not in again]
+    if not files:
+        return
+    results = {}
+    outcome = runOne('bodyLength', lambda movies: results.update(manualCritterMeasurement.measureBodies(movies)), files)
+    if outcome not in ['ok', 'stopped']:
+        print('problem: ' + outcome)
+    left = len(manualCritterMeasurement.bodiesToMeasure(clips()))
+    print('\nbodyLength: ' + str(sum(r[0] == 'save' for r in results.values())) + ' of ' + str(len(files)) + ' done, ' +
+          str(left) + ' with leg 4 marks still to measure')
 
 def offerAutoLengths():
     import leg4Length
