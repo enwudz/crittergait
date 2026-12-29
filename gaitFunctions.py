@@ -2428,7 +2428,8 @@ def expectedBodySize(movie_file, other_clips=True):
     tracking found the animal and not debris:
       1. the clip's own manual measurement (path_stats), else
       2. (other_clips) the median 'body length (pixels)' / 'body width (pixels)' of other
-         analyzed clips of the same animal in the folder (clips with a tracking warning left out)
+         analyzed clips of the same animal in the folder (clips with a tracking warning left out, and
+         clips filmed with another objective, if that is in their names: see objectives.py)
     Returns (length, width, source), or (None, None, '') if nothing is known.
     '''
     ps = loadPathStats(movie_file)
@@ -2443,9 +2444,10 @@ def expectedBodySize(movie_file, other_clips=True):
         return None, None, ''
     folder = os.path.dirname(movie_file) or '.'
     me = os.path.basename(fileStem(movie_file))
+    import objectives
     lengths, widths = [], []
     for excel_file in glob.glob(os.path.join(folder, animalID(movie_file) + '_*.xlsx')):
-        if os.path.basename(fileStem(excel_file)) == me:
+        if os.path.basename(fileStem(excel_file)) == me or objectives.inName(excel_file) != objectives.inName(movie_file):
             continue
         other = loadPathStats(excel_file)
         if str(other.get('tracking warning', '')).strip() not in ['', 'nan']:

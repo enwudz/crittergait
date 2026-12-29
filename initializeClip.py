@@ -284,6 +284,7 @@ def parseDashedName(file_stem):
         elif re.fullmatch(r's[0-9]+', thing):  # sample
             sample_number = thing
 
+    time_part = time_part.split('_')[-1]   # 20270105-s01-t01_4x_000-010: the objective comes first (objectives.py)
     time_range = time_part if re.fullmatch(r'[0-9]+(\.[0-9]+)?-[0-9]+(\.[0-9]+)?', time_part) else ''
 
     info = {}

@@ -9,6 +9,12 @@ animals that are not. The answers are saved in objectives.txt in the folder with
     20261216-s01-t02 = 4x
 
 and analyzeTrack saves the scale and the objective in each clip's path_stats sheet.
+An animal filmed at BOTH 4x and 10x: put the objective in the name of each movie, right after the animal:
+
+    20270105-s01-t01_4x.mov   20270105-s01-t01_10x.mov   (clips: 20270105-s01-t01_4x_000-010.mp4)
+
+These clips are never asked about: the name wins over objectives.txt. All of them count as the same animal.
+
 To correct an answer: edit objectives.txt, then run analyzeTrack (step 5) again on those clips, and
 analyzeSteps (step 8) if they have steps. objectives.txt wins over a scale saved before.
 
@@ -29,6 +35,12 @@ USUAL = '10x'
 SCALES = {(2456, 1842): {'4x': 820., '10x': 2036., '20x': 4072.},
           (1228, 922): {'4x': 410., '10x': 1018., '20x': 2036.},
           (4912, 3684): {'4x': 1640., '10x': 4072., '20x': 8144.}}
+
+def inName(movie_file):
+    ''' the objective in the name of a clip: 20270105-s01-t01_4x_000-010.mp4 -> '4x'; None if it is not there '''
+    found = [normal(part) for part in gaitFunctions.fileStem(os.path.basename(movie_file)).split('_')[1:]
+             if part.lower() in ['4x', '10x', '20x']]
+    return found[0] if found else None
 
 def pictureSize(movie_file):
     ''' (width, height) of a video in pixels; (0, 0) if it cannot be read '''
@@ -67,8 +79,8 @@ def normal(objective):
     return objective if objective in ['4x', '10x', '20x'] else None
 
 def scaleOf(movie_file):
-    ''' (pixels per mm, objective) if the objective of this animal was saved and the picture size is known, else (None, None) '''
-    objective = load(os.path.dirname(movie_file) or '.').get(gaitFunctions.animalID(movie_file))
+    ''' (pixels per mm, objective) if the objective is in the name of the clip or saved for this animal, and the picture size is known, else (None, None) '''
+    objective = inName(movie_file) or load(os.path.dirname(movie_file) or '.').get(gaitFunctions.animalID(movie_file))
     if objective is None:
         return None, None
     scales = SCALES.get(pictureSize(movie_file))
@@ -77,6 +89,8 @@ def scaleOf(movie_file):
 def fromOtherClips(animal, size):
     ''' the objective of an animal that has other clips here with a scale already, or None '''
     for path in sorted(glob.glob(glob.escape(animal) + '_*.xlsx')):
+        if inName(path):
+            continue   # filmed at more than one: says nothing about clips without the objective in their name
         try:
             scale = float(gaitFunctions.loadPathStats(path).get('scale'))
         except (TypeError, ValueError):
@@ -153,7 +167,7 @@ def ask(files):
         size = pictureSize(f)
         if size not in SCALES:
             others.append(f)
-        elif gaitFunctions.animalID(f) not in saved:
+        elif not inName(f) and gaitFunctions.animalID(f) not in saved:
             groups.setdefault(gaitFunctions.animalID(f), []).append(size)
     known = {animal: fromOtherClips(animal, sizes[0]) for animal, sizes in groups.items()}
     known = {animal: objective for animal, objective in known.items() if objective}
