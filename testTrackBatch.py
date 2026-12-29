@@ -370,13 +370,79 @@ def testParallel():
     assert results['b.mp4'] == 'ValueError: went wrong' and results['c.mp4'] == 'exited: no path', results
     assert results['d.mp4'].startswith('EOFError') and results['broken.mp4'].startswith('cannot read'), results
 
+def testObjectives():
+    ''' one question for a batch of new clips; the scale follows from the objective and the picture size '''
+    import builtins
+    import analyzeTrack
+    import objectives
+    animals = ['20990201-s01-t0' + str(i) for i in range(1, 6)]
+    clips = [a + times for a in animals for times in ['_000-010.mp4', '_012-020.mp4']]
+    asked = []
+    def answer(*replies):
+        replies = list(replies)
+        asked.clear()
+        def reply(question=''):
+            asked.append(question)
+            return replies.pop(0)
+        builtins.input = reply
+    parse = lambda entry: objectives.parse(entry, animals, '10x')
+    assert set(parse('').values()) == {'10x'} and set(parse('4x').values()) == {'4x'}
+    assert list(parse('4x 2,5').values()) == ['10x', '4x', '10x', '10x', '4x'] == list(parse('4X 2 5').values())
+    assert list(parse('4x 1; 20x 3-4').values()) == ['4x', '10x', '20x', '20x', '10x']
+    for wrong in ['2,5', '5x 1', '4x 6', '4x 0', '4x a', '4x 2; 20x 2', 'x', 'y']:
+        assert parse(wrong) is None, wrong
+    size, ask, here = objectives.pictureSize, builtins.input, os.getcwd()
+    os.makedirs('objectives')
+    os.chdir('objectives')
+    objectives.pictureSize = lambda f: (2456, 1842)
+    try:
+        answer('2', '4x 2')                              # not clear, so it asks again
+        quiet(trackBatch.checkScale, clips)
+        assert len(asked) == 2 and 'Filmed at 10x?' in asked[0], asked
+        scale = lambda f, stats={}: quiet(analyzeTrack.getScale, stats, f)
+        assert scale(clips[0]) == (2036, '1 mm', '10x') and scale(clips[2]) == (820, '1 mm', '4x')
+        assert scale(clips[2], {'scale': 1018, 'unit': 'mm'})[0] == 820     # a wrong scale saved before
+        assert scale('20990202-s01-t01_000-010.mp4', {'scale': 1018, 'unit': 'mm', 'objective': np.nan}) == (1018, 'mm', '')
+        answer()
+        quiet(trackBatch.checkScale, clips)                # answered already: no question
+        assert not asked
+        # a folder with a 20x scale file: Enter means 20x there. A number that fits no objective is not used
+        for number, expected in [('4072', 4072), ('1018', 2036)]:
+            os.remove('objectives.txt')
+            with open('my_scale.txt', 'w') as f:
+                f.write('mm=' + number)
+            answer('')
+            quiet(trackBatch.checkScale, clips)
+            assert len(asked) == 1 and scale(clips[0])[0] == expected, (asked, scale(clips[0]))
+        # a new clip of an animal that has a scale: no question
+        makeClip('20990203-s01-t01_000-010')
+        book = pd.read_excel('20990203-s01-t01_000-010.xlsx', sheet_name=None)
+        book['path_stats'].loc[len(book['path_stats'])] = ['scale', 820]
+        with pd.ExcelWriter('20990203-s01-t01_000-010.xlsx') as writer:
+            for sheet, table in book.items():
+                table.to_excel(writer, index=False, sheet_name=sheet)
+        answer()
+        quiet(trackBatch.checkScale, ['20990203-s01-t01_012-020.mp4'])
+        assert not asked and scale('20990203-s01-t01_012-020.mp4')[0] == 820
+        # another camera: the scale file, as before; without one, one question for a number
+        objectives.pictureSize = lambda f: (1024, 768)
+        quiet(trackBatch.checkScale, ['20990204-s01-t01_000-010.mp4'])
+        assert not asked and scale('20990204-s01-t01_000-010.mp4') == (1018, 'mm', '')
+        os.remove('my_scale.txt')
+        answer('783')
+        quiet(trackBatch.checkScale, ['20990204-s01-t01_000-010.mp4'])
+        assert len(asked) == 1 and scale('20990204-s01-t01_000-010.mp4') == (783, '1 mm', '')
+    finally:
+        objectives.pictureSize, builtins.input = size, ask
+        os.chdir(here)
+
 def main():
     here = os.getcwd()
     folder = tempfile.mkdtemp(prefix='crittergait_test_')
     clipSummary.saveFolder = lambda: os.path.join(folder, 'saved')
     os.chdir(folder)
     try:
-        for test in [testSummaries, testOutOfDate, testShortBout, testEngagement, testSettings, testSaving, testUndo, testBodyLength, testParallel]:
+        for test in [testSummaries, testOutOfDate, testShortBout, testEngagement, testSettings, testSaving, testUndo, testBodyLength, testParallel, testObjectives]:
             test()
             print('ok   ' + test.__name__)
     finally:

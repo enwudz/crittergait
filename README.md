@@ -130,7 +130,7 @@ The full pipeline, every setting, the tracking statuses and the known limits are
 | Combine and compare | `combineClips.py`, `critterPortraits.py` (one picture per animal), `compareGroups.py` |
 | Plots and movies | `plotClip.py`, `demoTracking.py`, `rotaZoomer.py`, `legAnimator.py`, `makeMovieFromImages.py` |
 | Simulation | `stepSimulator.py`, `griddedICPs.py` |
-| Shared code | `gaitFunctions.py`, `plotStyles.py`, `clipSummary.py` (remembers what is in each Excel file) |
+| Shared code | `gaitFunctions.py`, `plotStyles.py`, `clipSummary.py` (remembers what is in each Excel file), `objectives.py` (the scale for 4x, 10x and 20x) |
 | Testing | `testAutoTracker.py`, `testTrackBatch.py` |
 
 An older script is kept for reference: `qcStepTracking.py`. The user guide says what it does. Scripts that are no longer used are in `archive/`.
