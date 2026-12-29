@@ -18,6 +18,7 @@ Which frame is measured:
 
 The frame opens zoomed in on the animal (measureZoomed): drag a line for the LENGTH,
 press Enter, then a line for the WIDTH, press Enter (r = redo, s = skip).
+If the animal is cut off or curled:  - / + = zoom out / in    n / b = a later / an earlier frame
 
 Run on its own, the results are saved: 'manual length (pixels)', 'manual width (pixels)'
 and 'manual measurement frame' rows in the path_stats sheet, and the frame in measured_frames/.
@@ -40,9 +41,12 @@ import math
 import gaitFunctions
 import numpy as np
 import pandas as pd
+from windowTools import windowSpace, uiScale
 
 MEASURED_FOLDER = 'measured_frames'
 BODY_SHEET = 'body_length'
+FRAME_STEP = 5          # n and b in the measuring window: this many frames later or earlier
+BANNER = 150            # height of the instructions above the picture in the measuring window
 SIZE_DIFFERENCE = .15   # hand and tracked body length differ by more than this fraction: say so
 
 def main(movie_file, frame_to_measure=-1, save=False):
@@ -87,23 +91,11 @@ def measureClip(movie_file, frame_index=None, save=True):
             frame_index = askForFrame(num_frames)
             if frame_index is None:
                 return None
-    frame = getFrame(movie_file, frame_index)
-    if frame is None:
-        print('Could not read frame ' + str(frame_index + 1) + ' of ' + movie_file)
-        return None
-
-    # zoom in on the animal if we know where it is; otherwise show the whole frame
-    if pathtracking is not None and frame_index < len(pathtracking):
-        center = (pathtracking['xcoords'].values[frame_index], pathtracking['ycoords'].values[frame_index])
-        box_size = min(1.6 * pathtracking['lengths'].values[frame_index], max(frame_width, frame_height))
-    else:
-        center = (frame_width / 2, frame_height / 2)
-        box_size = max(frame_width, frame_height)
-
-    result = measureZoomed(frame, center, box_size, title=clip_name + '   frame ' + str(frame_index + 1))
-    if result is None:
+    measured = measureFrames(movie_file, frame_index, pathtracking, num_frames, clip_name)
+    if measured is None:
         print(' ... skipped')
         return None
+    result, frame_index, frame, center, box_size = measured
     length, width, length_line, width_line = result
     print(' ... length ' + str(round(length, 1)) + ' pixels, width ' + str(round(width, 1)) + ' pixels')
 
@@ -118,6 +110,48 @@ def measureClip(movie_file, frame_index=None, save=True):
             print(' ... no path_stats sheet yet (run autoTracker first), so not saved in ' + excel_file)
         saveMeasuredFrame(clip_name, frame, length_line, width_line, center, box_size)
     return length, width
+
+def measureFrames(movie_file, frame_index, pathtracking, num_frames, title, note=''):
+    '''
+    Measure the animal on a close-up of frame frame_index (0 = first), or of another frame:
+    n and b in the window go FRAME_STEP frames later or earlier.
+    note : added to the title at the top of the window
+    Returns (result of measureZoomed, frame_index, frame, center, box_size), or None if skipped
+    '''
+    while True:
+        frame = getFrame(movie_file, frame_index)
+        if frame is None:
+            print('Could not read frame ' + str(frame_index + 1) + ' of ' + movie_file)
+            return None
+        center, box_size = closeUp(movie_file, pathtracking, frame_index, frame.shape[1], frame.shape[0])
+        result = measureZoomed(frame, center, box_size, other_frames=True,
+                               title=title + '   frame ' + str(frame_index + 1) + note)
+        if result is None:
+            return None
+        if result in ('later', 'earlier'):
+            step = FRAME_STEP if result == 'later' else -FRAME_STEP
+            frame_index = min(max(frame_index + step, 0), num_frames - 1)
+            continue
+        return result, frame_index, frame, center, box_size
+
+def closeUp(movie_file, pathtracking, frame_index, frame_width, frame_height):
+    '''
+    (center, box_size) of the close-up: 1.6 body lengths around the animal. The body length is the
+    tracked one, or else the expected one (gaitFunctions.expectedBodySize). The whole frame
+    if the position or the length is not known.
+    '''
+    whole = (frame_width / 2, frame_height / 2), max(frame_width, frame_height)
+    if pathtracking is None or frame_index >= len(pathtracking):
+        return whole
+    center = (float(pathtracking['xcoords'].values[frame_index]), float(pathtracking['ycoords'].values[frame_index]))
+    if not np.isfinite(center).all():
+        return whole
+    length = float(pathtracking['lengths'].values[frame_index]) if 'lengths' in pathtracking.columns else np.nan
+    if not length > 0:
+        length = gaitFunctions.expectedBodySize(movie_file)[0]
+    if not length:
+        return whole
+    return center, min(1.6 * length, whole[1])
 
 def askForFrame(num_frames):
     ''' no tracking data: ask which frame to measure; returns frame index (from 0) or None '''
@@ -161,6 +195,8 @@ def chooseMeasurementFrame(pathtracking, frame_width, frame_height, not_near=(),
     x = pathtracking['xcoords'].values.astype(float)
     y = pathtracking['ycoords'].values.astype(float)
 
+    if np.isnan(lengths).all():   # clicked on the center, not measured: judge from the position only
+        lengths, widths, areas = np.ones(len(x)), np.ones(len(x)), np.ones(len(x))
     ok = np.ones(len(lengths), bool)
     if 'tracking_status' in pathtracking.columns:
         ok &= pathtracking['tracking_status'].values == 'ok'
@@ -275,8 +311,7 @@ def measureBody(movie_file, number=''):
         frame = getFrame(movie_file, frame_index)
         if frame is None:
             return 'no data', 'could not read frame ' + str(frame_index + 1)
-        center = (path['xcoords'].values[frame_index], path['ycoords'].values[frame_index])
-        box_size = min(1.6 * path['lengths'].values[frame_index], max(frame_width, frame_height))
+        center, box_size = closeUp(movie_file, path, frame_index, frame_width, frame_height)
         result = measureZoomed(frame, center, box_size, body_only=True,
                                title=number + clip_name + '   frame ' + str(frame_index + 1))
         if result != 'frame':
@@ -345,7 +380,7 @@ def putFitted(image, text, y, font_scale, color, thickness, margin=15):
         font_scale = font_scale * available / text_width
     cv2.putText(image, text, (margin, y), font, font_scale, color, thickness, cv2.LINE_AA)
 
-def measureZoomed(frame, center, box_size, title='', max_display=900, body_only=False):
+def measureZoomed(frame, center, box_size, title='', max_display=900, body_only=False, other_frames=False):
     '''
     Measure the LENGTH, then the WIDTH, of an animal on a close-up of one frame.
 
@@ -355,64 +390,77 @@ def measureZoomed(frame, center, box_size, title='', max_display=900, body_only=
     title : shown at the top of the window (e.g. the clip name)
     body_only : only the LENGTH, without the hind legs, with two more keys: n = another frame, q = stop.
         Returns (length, length_line), or 'skip', 'frame' or 'quit'
+    other_frames : two more keys, n = a later frame, b = an earlier one. Returns 'later' or 'earlier' for these
 
     In the window: drag a line (mouse), then
         Enter or d = accept this line    r = redo this line    s = skip this clip
+        - = zoom out    + = zoom in
 
     Returns (length, width, length_line, width_line) in FULL-SIZE pixels, where each
     line is ((x1, y1), (x2, y2)) in the frame, or None if skipped.
     '''
     height, width = frame.shape[:2]
-    half = int(box_size / 2)
-    x0 = int(min(max(center[0] - half, 0), max(width - box_size, 0)))
-    y0 = int(min(max(center[1] - half, 0), max(height - box_size, 0)))
-    crop = frame[y0:y0 + int(box_size), x0:x0 + int(box_size)]
-    scale = max_display / max(crop.shape[:2])
-    zoomed = cv2.resize(crop, None, fx=scale, fy=scale,
-                        interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
+    max_display = min(max_display, max(300, int((windowSpace()[1] - 20) * uiScale()) - BANNER))  # fit the screen
+    view = {}   # the part of the frame shown: x0, y0, scale, picture
+
+    def setView(size):
+        size = int(min(max(size, 50), max(width, height)))
+        x0 = int(min(max(center[0] - size // 2, 0), max(width - size, 0)))
+        y0 = int(min(max(center[1] - size // 2, 0), max(height - size, 0)))
+        crop = frame[y0:y0 + size, x0:x0 + size]
+        scale = max_display / max(crop.shape[:2])
+        view.update(size=size, x0=x0, y0=y0, scale=scale, picture=cv2.resize(
+            crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA))
 
     def toFrame(point):  # window coordinates -> full-size frame coordinates
-        return (x0 + point[0] / scale, y0 + point[1] / scale)
+        return (view['x0'] + point[0] / view['scale'], view['y0'] + (point[1] - BANNER) / view['scale'])
 
+    def toWindow(point):
+        return (int(round((point[0] - view['x0']) * view['scale'])),
+                int(round((point[1] - view['y0']) * view['scale'])) + BANNER)
+
+    setView(box_size)
     results = {}
     window = 'measure the animal'
     parts = [('length', (0, 160, 0), 'drag from the tip of the head to the end of the body'),
              ('width', (180, 0, 180), 'drag across the widest part of the body')]
-    keys = 'Enter = accept    r = redo    s = skip this clip'
+    keys = 'Enter = accept   r = redo   - / + = zoom out / in   ' + ('n / b = later / earlier frame   ' if other_frames else '') + 's = skip'
     if body_only:
         parts = [('length', (0, 160, 0), 'tip of the head to the end of the body, NOT the hind legs')]
-        keys = 'Enter = accept   r = redo   n = another frame   s = skip   q = stop'
+        keys = 'Enter = accept   r = redo   - / + = zoom out / in   n = another frame   s = skip   q = stop'
     for part, color, hint in parts:
         state = {'start': None, 'end': None, 'dragging': False}
 
-        def onMouse(event, x, y, flags, param):
+        def onMouse(event, x, y, flags, param):   # the line is kept in frame pixels, so it stays put when zooming
+            point = toFrame((x, max(y, BANNER)))
             if event == cv2.EVENT_LBUTTONDOWN:
-                state['start'], state['end'], state['dragging'] = (x, y), (x, y), True
+                state['start'], state['end'], state['dragging'] = point, point, True
             elif event == cv2.EVENT_MOUSEMOVE and state['dragging']:
-                state['end'] = (x, y)
+                state['end'] = point
             elif event == cv2.EVENT_LBUTTONUP and state['dragging']:
-                state['end'], state['dragging'] = (x, y), False
+                state['end'], state['dragging'] = point, False
 
         cv2.namedWindow(window)
         cv2.setMouseCallback(window, onMouse)
         while True:
-            shown = zoomed.copy()
+            picture = view['picture']
+            shown = np.full((picture.shape[0] + BANNER, picture.shape[1], 3), 255, np.uint8)
+            shown[BANNER:] = picture   # below the instructions, so they don't cover the animal
             for done_part, (line, done_color) in results.items():  # lines already accepted
-                cv2.line(shown, line[0], line[1], done_color, 3)
-            cv2.rectangle(shown, (0, 0), (shown.shape[1], 150), (255, 255, 255), -1)
+                cv2.line(shown, toWindow(line[0]), toWindow(line[1]), done_color, 3)
+            if state['start'] is not None and state['end'] != state['start']:
+                start, end = toWindow(state['start']), toWindow(state['end'])
+                cv2.line(shown, start, end, color, 3)
+                label = '{:.0f} pixels'.format(math.dist(state['start'], state['end']))
+                label_width = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 1.1, 3)[0][0]
+                label_x, label_y = end[0] + 12, end[1]
+                if label_x + label_width > shown.shape[1] - 5:  # no room on the right: put it on the left, above the line
+                    label_x, label_y = max(5, end[0] - 12 - label_width), end[1] - 25
+                label_y = min(max(label_y, BANNER + 30), shown.shape[0] - 10)  # below the text at the top
+                cv2.putText(shown, label, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX, 1.1, color, 3, cv2.LINE_AA)
             putFitted(shown, title, 40, 1.0, (0, 0, 0), 2)
             putFitted(shown, part.upper() + ': ' + hint, 88, 1.1, color, 3)
             putFitted(shown, keys, 132, 0.9, (80, 80, 80), 2)
-            if state['start'] is not None and state['end'] != state['start']:
-                cv2.line(shown, state['start'], state['end'], color, 3)
-                d = math.dist(toFrame(state['start']), toFrame(state['end']))
-                label = '{:.0f} pixels'.format(d)
-                label_width = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 1.1, 3)[0][0]
-                label_x, label_y = state['end'][0] + 12, state['end'][1]
-                if label_x + label_width > shown.shape[1] - 5:  # no room on the right: put it on the left, above the line
-                    label_x, label_y = max(5, state['end'][0] - 12 - label_width), state['end'][1] - 25
-                label_y = min(max(label_y, 180), shown.shape[0] - 10)  # below the text at the top
-                cv2.putText(shown, label, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX, 1.1, color, 3, cv2.LINE_AA)
             cv2.imshow(window, shown)
             key = cv2.waitKey(20) & 0xFF
             if key in [13, 10, ord('d')]:
@@ -427,10 +475,16 @@ def measureZoomed(frame, center, box_size, title='', max_display=900, body_only=
                 return None if not body_only else 'skip' if key == ord('s') else 'quit'
             elif body_only and key == ord('n'):
                 return 'frame'
+            elif other_frames and key in [ord('n'), ord('b')]:
+                return 'later' if key == ord('n') else 'earlier'
+            elif key in [ord('-'), ord('_')] and not state['dragging']:
+                setView(view['size'] * 1.3)
+            elif key in [ord('+'), ord('=')] and not state['dragging']:
+                setView(view['size'] / 1.3)
     cv2.destroyAllWindows()
     cv2.waitKey(1)
 
-    lines = {part: (toFrame(line[0]), toFrame(line[1])) for part, (line, color) in results.items()}
+    lines = {part: line for part, (line, color) in results.items()}
     if body_only:
         return math.dist(*lines['length']), lines['length']
     return (math.dist(*lines['length']), math.dist(*lines['width']), lines['length'], lines['width'])

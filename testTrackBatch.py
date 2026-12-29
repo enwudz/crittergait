@@ -358,6 +358,65 @@ def testBodyLength():
     assert abs(float(values['L4 beyond crease (body lengths)']) - .25) < 1e-9 and float(values['L4 beyond crease (pixels)']) == 20
     assert mcm.handBodyLength(excel) == 80 and mcm.bodiesToMeasure([movie]) == []
 
+def testMeasuringWindow():
+    ''' the close-up shows the whole animal in a clip clicked on its center (no tracked length), and can be moved and zoomed '''
+    import cv2
+    import clickerTracker
+    import manualCritterMeasurement as mcm
+    clip = '20990104-s01-t01_000-010'
+    makeClip(clip)
+    movie, excel = clip + '.mp4', clip + '.xlsx'
+    # the animal: a dark bar 652 pixels long, moving up 10 pixels per frame
+    head = lambda i: 700 - 10 * i
+    def frameAt(movie_file, i):
+        frame = np.full((1842, 2456, 3), 230, np.uint8)
+        frame[head(i):head(i) + 652, 850:1000] = 20
+        return frame
+    path = clickerTracker.pathFromClicks(np.arange(41) / 22, [0, 20, 40], {i: [[925, head(i) + 326]] for i in [0, 20, 40]}, 'center')
+    assert path['lengths'].isna().all()
+    shown, keys, mouse = [], [], {}
+    def key(wait):
+        action = keys.pop(0) if keys else 's'
+        if isinstance(action, str):
+            return ord(action)
+        for event, point in zip([cv2.EVENT_LBUTTONDOWN, cv2.EVENT_MOUSEMOVE, cv2.EVENT_LBUTTONUP], [action[0], action[1], action[1]]):
+            mouse['do'](event, *point, 0, None)
+        return 255
+    fakes = dict(namedWindow=lambda *a: None, destroyAllWindows=lambda: None, imshow=lambda w, image: shown.append(image),
+                 setMouseCallback=lambda w, do: mouse.update(do=do), waitKey=lambda wait: key(wait) if wait > 1 else 255)
+    real, get = {name: getattr(cv2, name) for name in fakes}, mcm.getFrame
+    def bar():   # (top, bottom, left, right) of the animal in the picture shown last
+        rows, columns = np.nonzero(shown[-1][mcm.BANNER:, :, 0] < 60)
+        return rows.min() + mcm.BANNER, rows.max() + mcm.BANNER, columns.min(), columns.max(), shown[-1].shape
+    try:
+        for name, fake in fakes.items():
+            setattr(cv2, name, fake)
+        mcm.getFrame = frameAt
+        for known in [None, 652.]:   # no length at all: the whole frame. Measured before: a close-up
+            if known:
+                table = gaitFunctions.readSheet(excel, 'path_stats')
+                table.loc[len(table)] = ['manual length (pixels)', known]
+                with pd.ExcelWriter(excel, engine='openpyxl', mode='a', if_sheet_exists='replace') as writer:
+                    table.to_excel(writer, index=False, sheet_name='path_stats')
+            keys[:] = ['s']
+            assert quiet(mcm.measureFrames, movie, 20, path, 41, clip) is None
+            top, bottom, left, right, shape = bar()
+            assert mcm.BANNER < top and bottom < shape[0] - 1, 'the whole animal is in the picture, below the text'
+            assert (bottom - top > 300) == bool(known)
+            x = (left + right) // 2
+            keys[:] = [((x, top), (x, bottom)), '+', '-', 'd', ((left, 500), (right, 500)), 'd']
+            (length, width, *_), frame, *_ = quiet(mcm.measureFrames, movie, 20, path, 41, clip)
+            assert abs(length - 652) < 8 and abs(width - 150) < 8 and frame == 20, (length, width, frame)
+        keys[:] = ['n', 'n', 'b', ((x, 300), (x, 700)), 'd', ((x, 300), (x + 90, 300)), 'd']
+        assert quiet(mcm.measureFrames, movie, 20, path, 41, clip)[1] == 20 + mcm.FRAME_STEP
+        keys[:] = ['b'] * 9 + ['s']                        # not before the first frame
+        assert quiet(mcm.measureFrames, movie, 20, path, 41, clip) is None
+        assert mcm.chooseMeasurementFrame(path, 2456, 1842) > 0
+    finally:
+        mcm.getFrame = get
+        for name, function in real.items():
+            setattr(cv2, name, function)
+
 def testParallel():
     ''' several clips at once: one that fails does not stop the others '''
     readable, trackBatch.movieReadable = trackBatch.movieReadable, lambda movie: movie != 'broken.mp4'
@@ -458,7 +517,7 @@ def main():
     clipSummary.saveFolder = lambda: os.path.join(folder, 'saved')
     os.chdir(folder)
     try:
-        for test in [testSummaries, testOutOfDate, testShortBout, testEngagement, testSettings, testSaving, testUndo, testBodyLength, testParallel, testObjectives]:
+        for test in [testSummaries, testOutOfDate, testShortBout, testEngagement, testSettings, testSaving, testUndo, testBodyLength, testMeasuringWindow, testParallel, testObjectives]:
             test()
             print('ok   ' + test.__name__)
     finally:

@@ -24,7 +24,9 @@ How it works:
        The clicks are saved as you go in <clip>_clicks.json, so you can stop and carry on later.
     3. The frames between clicks are filled in (straight lines between the clicked points).
     4. Measure the width of the animal on one frame (zoomed in), for the body area.
-       (Center clicks: measure the length too.)
+       (Center clicks: measure the length too.) In the measuring window, n and b show a later
+       or an earlier frame, and - and + zoom out and in. s skips it: the clip then keeps the
+       length and width it had, if it was measured before.
     5. Save the pathtracking sheet (same columns as autoTracker: times, xcoords, ycoords,
        areas, lengths, widths, tracking_status, body_bearing, head_x, head_y, head_from),
        then run analyzeTrack.
@@ -124,22 +126,39 @@ def main(movie_file, interval=None, mode=None, replace='ask'):
 
     # measure the width (and the length, for center clicks)
     measure_at = clicker.measure_frame if clicker.measure_frame is not None else bestFrame(df, clicker)
-    if mode == 'center':  # a rough size for the zoomed-in view, until it's measured
-        width_px, height_px = clicker.frame_width, clicker.frame_height
-        df['lengths'] = 0.25 * min(width_px, height_px)
-    writePathtracking(excel_file, df)  # first, so the measurement can zoom in on the animal
+    known = gaitFunctions.expectedBodySize(movie_file, other_clips=False)  # measured before?
+    writePathtracking(excel_file, df)  # first, so the clicks are not lost
     print('\nMeasure the animal on frame ' + str(measure_at + 1) + ': drag a line for the LENGTH, Enter, then the WIDTH, Enter')
-    length, width = manualCritterMeasurement.main(movie_file, measure_at + 1)
+    print('   (animal cut off or curled: - / + zoom out / in, n / b a later / an earlier frame)')
+    note = ''
+    if known[0]:
+        note = '   (s = keep the saved length, {:.0f} pixels)'.format(known[0])
+        print('   This clip was measured before ({:.0f} pixels long): press s to keep that'.format(known[0]))
+    measured = manualCritterMeasurement.measureFrames(movie_file, measure_at, df, num_frames,
+                                                      os.path.splitext(os.path.basename(movie_file))[0], note)
+    length, width = 0, 0
+    if measured is not None:
+        (length, width), measure_at = measured[0][:2], measured[1]
+        print(' ... length ' + str(round(length, 1)) + ' pixels, width ' + str(round(width, 1)) + ' pixels')
+    elif known[0]:
+        print(' ... skipped: the saved length is kept')
+    else:
+        print(' ... skipped: no length for this clip yet, so no speeds in body lengths. To measure it later:')
+        print('     python manualCritterMeasurement.py ' + movie_file + '   and then trackBatch step 5')
     if mode == 'center':
-        df['lengths'] = float(length) if length > 0 else np.nan
-    df['widths'] = width if width > 0 else np.nan
+        df['lengths'] = float(length) if length > 0 else known[0] or np.nan
+    df['widths'] = width if width > 0 else known[1] or np.nan
     df['areas'] = math.pi * 0.25 * df['lengths'] * df['widths']
     writePathtracking(excel_file, df)
     print('Saved the clicked track in ' + excel_file)
 
-    # analyze, and keep the measurement in path_stats
+    # keep the measurement in path_stats, and analyze (after the measurement is saved, so the speeds use it)
     import analyzeTrack
-    analyzeTrack.main(movie_file)
+    if not gaitFunctions.loadPathStats(movie_file):
+        analyzeTrack.main(movie_file)  # makes path_stats
+        analyzed = True
+    else:
+        analyzed = False
     if length > 0 and width > 0:
         path_stats = gaitFunctions.loadPathStats(movie_file)
         if path_stats:
@@ -147,6 +166,9 @@ def main(movie_file, interval=None, mode=None, replace='ask'):
             path_stats['manual width (pixels)'] = round(width, 2)
             path_stats['manual measurement frame'] = measure_at + 1
             manualCritterMeasurement.savePathStats(excel_file, path_stats)
+            analyzed = False
+    if not analyzed:
+        analyzeTrack.main(movie_file)
     if os.path.exists(clicks_file):
         os.rename(clicks_file, clicks_file.replace('_clicks.json', '_clicks_done.json'))
     return True
