@@ -424,6 +424,22 @@ def testObjectives():
         answer()
         quiet(trackBatch.checkScale, ['20990203-s01-t01_012-020.mp4'])
         assert not asked and scale('20990203-s01-t01_012-020.mp4')[0] == 820
+        # an animal filmed at both, with the objective in the names: no question, each clip its own scale, one animal,
+        # and its size at 4x is not expected at 10x
+        both = ['20990205-s01-t01_4x_000-010', '20990205-s01-t01_10x_000-010']
+        answer()
+        quiet(trackBatch.checkScale, [b + '.mp4' for b in both])
+        assert not asked and [scale(b + '.mp4')[::2] for b in both] == [(820, '4x'), (2036, '10x')]
+        assert {gaitFunctions.animalID(b + '.mp4') for b in both} == {'20990205-s01-t01'}
+        makeClip(both[0])
+        length = lambda name: gaitFunctions.expectedBodySize(name + '.mp4')[0]
+        assert length('20990205-s01-t01_4x_012-020') and length(both[1]) is None
+        answer('')
+        quiet(trackBatch.checkScale, ['20990205-s01-t01_030-040.mp4'])   # not in the name: asked, as usual
+        assert len(asked) == 1 and scale('20990205-s01-t01_030-040.mp4')[0] == 2036 and scale(both[0] + '.mp4')[0] == 820
+        import initializeClip
+        assert initializeClip.parseDashedName(both[0])['time_range'] == '000-010' == initializeClip.parseDashedName('20990205-s01-t01_000-010')['time_range']
+        answer()
         # another camera: the scale file, as before; without one, one question for a number
         objectives.pictureSize = lambda f: (1024, 768)
         quiet(trackBatch.checkScale, ['20990204-s01-t01_000-010.mp4'])

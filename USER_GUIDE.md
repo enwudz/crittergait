@@ -150,6 +150,7 @@ From Python: `autoTracker.main(clip, difference_threshold='auto', showTracking=T
 - The scale then comes from the objective and the picture size (`objectives.py`). At 2456 x 1842: 4x = 820, 10x = 2036, 20x = 4072 pixels per mm (20x not yet checked with a micrometer).
 - The answers are saved in `objectives.txt` in the folder with the clips, and each clip's `path_stats` gets the `scale` and the `objective`. Clips analyzed before keep their scale, and new clips of an animal that has a scale are not asked about.
 - **Wrong answer?** Edit `objectives.txt`, then run step 5 on those clips again (and step 8 if they have steps).
+- **Same animal at both 4x and 10x?** Put the objective in the name of each movie: `20270105-s01-t01_4x.mov` and `20270105-s01-t01_10x.mov`. The clips keep it in their names, get the right scale without a question, and still count as one animal.
 - If the folder has a `*scale.txt` for another objective, Enter means that objective, and the question says so.
 - Pictures of any other size (other cameras) use `scale.txt` (`1 mm=1234`) or a micrometer image, as before.
 
