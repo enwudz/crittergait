@@ -558,14 +558,14 @@ def runStep(step):
             choice = input('(r)edo them, (s)kip them, or (a)sk for each one? [s]: ').strip().lower()
             redo = 'always' if choice.startswith('r') else 'ask' if choice.startswith('a') else 'skip'
         showTracking = askYesNo('Play back each clip after tracking?', default=len(selected) <= 3)
-        checkScale()
+        checkScale([f for f in selected if redo != 'skip' or f not in already])
         run = lambda f: autoTracker.main(f, difference_threshold='auto', track=True,
                                          showTracking=showTracking, redo=redo)
 
     elif script == 'clickerTracker.py':
         import clickerTracker
         import plotClip
-        checkScale()
+        checkScale(selected)
         def run(f):
             if clipStatus(f)['flagged']:
                 print('... autoTracker\'s track was flagged: ' + clipStatus(f)['warning'])
@@ -574,7 +574,7 @@ def runStep(step):
 
     elif script == 'analyzeTrack.py':
         import analyzeTrack
-        checkScale()
+        checkScale(selected)
         saved = analyzeTrack.loadCruiseSpeed('.')
         saved_stop = analyzeTrack.loadStopSpeed('.')
         print('\nHow should cruising be defined?')
@@ -1030,7 +1030,7 @@ def runUnattended():
     if not askYesNo('\nStart? (no questions after this; ctrl-C stops)'):
         return
     if todo('3') or todo('5'):
-        checkScale()
+        checkScale(todo('3') + todo('5'))
     start_time = time.time()
     with noQuestions():
         stopped = _runUnattended(todo)
@@ -1142,13 +1142,17 @@ def writeLog(label, name, outcome):
     except OSError:
         pass
 
-def checkScale():
+def checkScale(files):
     '''
-    analyzeTrack needs the scale (pixels per mm). It looks in path_stats, then for a
-    *scale.txt file, then for a *micrometer*png image, and otherwise asks for each clip.
-    If there is no scale file or micrometer image here, ask ONCE and save scale.txt
+    Everything analyzeTrack needs to know about the scale (pixels per mm) of these clips, asked before the batch starts.
+    Clips that were analyzed before have a scale. For new clips from our microscope camera: which objective? (one
+    question for the whole batch, Enter = all 10x; see objectives.py). For new clips from other cameras,
+    analyzeTrack looks for a *scale.txt file, then for a *micrometer*png image, and otherwise asks for each clip:
+    if there is neither, ask ONCE here and save scale.txt
     '''
-    if len(glob.glob('*scale.txt')) > 0 or len(glob.glob('*micrometer*png')) > 0:
+    import objectives
+    others = objectives.ask([f for f in files if not clipStatus(f)['analyzed']])
+    if not others or len(glob.glob('*scale.txt')) > 0 or len(glob.glob('*micrometer*png')) > 0:
         return
     print('\nNo scale.txt or micrometer image in this folder.')
     entry = input('Enter pixels per mm for these clips (or press Enter to skip): ').strip()

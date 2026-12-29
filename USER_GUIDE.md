@@ -60,7 +60,7 @@ The easiest way to run it is **trackBatch.py** (`python trackBatch.py` in the fo
 | t | timeStamper | The old way: makes the Excel file and a copy of the video with the time stamped on each frame, in `original_videos/` and `timestamped_videos/`. You then watch the time-stamped video, type clip start/end times into the 'clip times' sheet, and run splitMovie. |
 | 3 | autoTracker (+ analyzeTrack) | Automatic whole-animal tracking (details below). analyzeTrack runs automatically afterward. |
 | 4 | clickerTracker | Fallback when autoTracker fails: you click the animal (head and tail, or its center) every 0.5 s, and it fills in the frames between (details below). The menu counts the clips whose autoTracker tracks were **flagged as bad** (see *Bad tracks* below); choose **f** to do all of them. A flagged track is replaced without asking. |
-| 5 | analyzeTrack | Smooths the path (filtfilt) and works out speed, bearing, stops, turns, cruise bouts and the explore index. Default thresholds: a **stop** is moving less than 0.03 body lengths in 0.3 s (from 0.1 body lengths/s); a **turn** is a change of at least 28° in 0.3 s; a **cruise bout** is at least 3 s with no stop or turn. **% cruising** is the percentage of frames that are in cruise bouts (combineClips pools these over all of an individual's clips). Asks for a scale (from a micrometer image, a `*scale.txt` file, or typed in) the first time. Cruising can be defined for a **group** of animals (below). |
+| 5 | analyzeTrack | Smooths the path (filtfilt) and works out speed, bearing, stops, turns, cruise bouts and the explore index. Default thresholds: a **stop** is moving less than 0.03 body lengths in 0.3 s (from 0.1 body lengths/s); a **turn** is a change of at least 28° in 0.3 s; a **cruise bout** is at least 3 s with no stop or turn. **% cruising** is the percentage of frames that are in cruise bouts (combineClips pools these over all of an individual's clips). The scale comes from the objective (see **The scale** under autoTracker) or, for other cameras, from a `*scale.txt` file, a micrometer image, or typed in. Cruising can be defined for a **group** of animals (below). |
 | p | plotClip | All plots for a clip in **one window**. Click the buttons on the left or press **1–9, 0** to change the plot, and use **←/→** or the buttons to move between clips. **s** saves the current plot and **a** saves all of them, to `plots/<clip>_<plot>.png`. Run `python plotClip.py` to browse every tracked clip in the folder, or `python plotClip.py all save` to save every plot for every clip without opening a window. Plots that need step data are greyed out until you've run frameStepper and analyzeSteps. |
 | 6 | choose bouts (cruiseSummaries) | Chooses which cruise bouts to track steps in, so that each animal gets up to **20 completed steps** while cruising (at least 18) (details below). Saves the plan in `step_tracking_plan.csv`. |
 | 7 | frameStepper | Manual leg tracking in the bouts of the plan, one bout at a time (details below). |
@@ -142,7 +142,16 @@ If you add clips to the folder later, run the group step again, because the grou
 
 From Python: `autoTracker.main(clip, difference_threshold='auto', showTracking=True, animal_area=None, animal_xy=None, analyze=True, redo='ask')`.
 
-**In trackBatch,** all the questions come up front: redo or skip clips that are already tracked, whether to play back each clip, and the scale if there's no `scale.txt` or micrometer image. The scale is saved as `scale.txt` (`1 mm=1234`), which analyzeTrack reads. After that, the batch runs without stopping. With playback off, it also doesn't ask you to click on the animal.
+**In trackBatch,** all the questions come up front: redo or skip clips that are already tracked, whether to play back each clip, and which objective the new animals were filmed with (see **The scale** below). After that, the batch runs without stopping. With playback off, it also doesn't ask you to click on the animal.
+
+**The scale (4x, 10x or 20x):** trackBatch lists the new animals and asks **one** question for the whole batch.
+- **Enter** = all of them were filmed at 10x.
+- If not, type only the others: `4x 2,5` (animals 2 and 5), or `4x 2; 20x 7-9`.
+- The scale then comes from the objective and the picture size (`objectives.py`). At 2456 x 1842: 4x = 820, 10x = 2036, 20x = 4072 pixels per mm (20x not yet checked with a micrometer).
+- The answers are saved in `objectives.txt` in the folder with the clips, and each clip's `path_stats` gets the `scale` and the `objective`. Clips analyzed before keep their scale, and new clips of an animal that has a scale are not asked about.
+- **Wrong answer?** Edit `objectives.txt`, then run step 5 on those clips again (and step 8 if they have steps).
+- If the folder has a `*scale.txt` for another objective, Enter means that objective, and the question says so.
+- Pictures of any other size (other cameras) use `scale.txt` (`1 mm=1234`) or a micrometer image, as before.
 
 **How it works:**
 

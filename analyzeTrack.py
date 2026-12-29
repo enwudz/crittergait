@@ -103,7 +103,7 @@ def main(movie_file, bl_speed_threshold='folder', all_cruise = False, cruise_spe
     manual_frame = path_stats.get('manual measurement frame', np.nan)
     
     # get scale (conversion between pixels and real distance)
-    scale, unit = getScale(path_stats, movie_file)
+    scale, unit, objective = getScale(path_stats, movie_file)
     
     try:
         # units for areas, lengths, widths are in pixels
@@ -355,7 +355,7 @@ def main(movie_file, bl_speed_threshold='folder', all_cruise = False, cruise_spe
     else:
         print(' ... Explore Index: ' + str(np.round(median_explore_index,3)))
     
-    parameters = ['scale', 'unit', 'body area (pixels^2)', 'body area (scaled)',
+    parameters = ['scale', 'unit', 'objective', 'body area (pixels^2)', 'body area (scaled)',
                   'body length (pixels)', 'body length (scaled)', 'manual length (pixels)',
                   'body width (pixels)', 'body width (scaled)', 'manual width (pixels)', 'manual measurement frame',
                   'clip duration','total distance', 'total bodylengths',
@@ -369,7 +369,7 @@ def main(movie_file, bl_speed_threshold='folder', all_cruise = False, cruise_spe
                   'cruise definition', 'cruise speed threshold (bodylengths/sec)',
                   'stop speed (bodylengths/sec)',
                   'motionless', 'tracking warning']
-    vals = [scale, unit, median_area_pixels, median_area_scaled,
+    vals = [scale, unit, objective, median_area_pixels, median_area_scaled,
             median_length_pixels, median_length_scaled, manual_length,
             median_width_pixels, median_width_scaled, manual_width, manual_frame,
             clip_duration, total_distance, total_bodylengths,
@@ -1071,10 +1071,18 @@ def distanceSpeedBearings(times, xcoords, ycoords):
     return distance, speed, cumulative_distance, bearings
 
 def getScale(path_stats, movie_file):
+    ''' (pixels per unit, unit, objective); the objective is '' if it was not recorded (see objectives.py) '''
+    import objectives
+
+    # was the objective of this animal recorded in this folder?
+    scale, objective = objectives.scaleOf(movie_file)
+    if scale is not None:
+        unit = '1 mm'
 
     # does path_stats have the scale already?
-    if 'scale' in path_stats.keys():    
+    elif 'scale' in path_stats.keys():
         scale = float(path_stats['scale'])
+        objective = path_stats.get('objective', '')
         if 'unit' in path_stats.keys():
             unit = path_stats['unit']
         else:
@@ -1153,8 +1161,9 @@ def getScale(path_stats, movie_file):
             scale = 1
             unit = 'no units'
 
-    print('Scale is ' + str(np.round(scale,2)) + ' pixels per ' + unit)
-    return scale, unit
+    objective = objective if isinstance(objective, str) else ''   # an empty cell is read as nan
+    print('Scale is ' + str(np.round(scale,2)) + ' pixels per ' + unit + (' (' + objective + ')' if objective else ''))
+    return scale, unit, objective
 
 def getBearing(p1, p2):
     '''
