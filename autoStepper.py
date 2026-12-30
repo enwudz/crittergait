@@ -27,9 +27,9 @@ midline and scale it to body length. A small neural network then reads each side
 mirrored) and gives, for every frame, the chance that each leg is on the ground. Downs and ups are where
 that chance switches. It learned from hand-tracked H. exemplaris, Milnesium, Ramazzottius b1 and
 Pseudechiniscus, filmed at 22 frames per second. Minibiotus has its own version, which also learned from Minibiotus,
-and so does Diphascon (the Minibiotus version, which then also learned from Diphascon).
+and so do Diphascon and Macrobiotus sp. f (the Minibiotus version, which then also learned from that species).
 
-Rear legs with a separate leg 4 model (Minibiotus and Diphascon, each its own): it sees only the rear end,
+Rear legs with a separate leg 4 model (Minibiotus, Diphascon and Macrobiotus sp. f, each its own): it sees only the rear end,
 enlarged, with the frames just before and after drawn in the same place, so that a claw that is planted stays
 still. Its chance of stance is averaged with that of the tracker for all legs.
 
@@ -61,13 +61,14 @@ GENERAL_VERSION = VERSION + ', switch cost 0.75'   # up to Dec 27 2026 the cost 
 #### the settings of each species ############################################
 # To add a species: hand-track 3 animals, test, then add a row (and its model file, if it has its own).
 
-GENERAL, MINIBIOTUS, LEG4, DIPHASCON, LEG4_DIPHASCON = [
+GENERAL, MINIBIOTUS, LEG4, DIPHASCON, LEG4_DIPHASCON, MACROBIOTUS_F, LEG4_MACROBIOTUS_F = [
     os.path.join(HERE, 'autoStepper_model' + name + '.npz')
-    for name in ['', '_minibiotus', '_leg4', '_diphascon', '_leg4_diphascon']]
-LEG4_MODELS = [LEG4, LEG4_DIPHASCON]
+    for name in ['', '_minibiotus', '_leg4', '_diphascon', '_leg4_diphascon', '_macrobiotus_f', '_leg4_macrobiotus_f']]
+LEG4_MODELS = [LEG4, LEG4_DIPHASCON, LEG4_MACROBIOTUS_F]
 
 Settings = collections.namedtuple('Settings', [
-    'names',         # words that the species (or folder) name starts with or contains, in small letters
+    'names',         # words that the species (or folder) name contains, in small letters: one word ('diphascon'), or
+                     # several that must follow each other ('macrobiotus sp. f' fits that species only, not sp. a or sp. f1)
     'version',       # what is saved as 'tracked by'
     'model',         # the tracker for all legs
     'switch_cost',   # cost of each change between stance and swing: higher = fewer short steps.
@@ -96,6 +97,10 @@ SPECIES = {
     # within 2 frames in legs 1-3, 99% in leg 4. Settings as for Minibiotus
     'Diphascon':       Settings(['diphascon'], VERSION + ' Diphascon 1 + leg 4 model 1', DIPHASCON, 1., .073,
                                 'H. exemplaris', LEG4_DIPHASCON, .25, .15, timing_checks=False),
+    # only sp. f, not the other Macrobiotus. Tested in the same way on 3 animals (Dec 29 2026): 98% of the marks made by
+    # hand are found within 2 frames in legs 1-3, 95% in leg 4 (92% in the fast animal), and 99% of its marks are real
+    'Macrobiotus sp. f': Settings(['macrobiotus sp. f'], VERSION + ' Macrobiotus f 1 + leg 4 model 1', MACROBIOTUS_F, 1., .073,
+                                  'H. exemplaris', LEG4_MACROBIOTUS_F, .25, .15, timing_checks=False),
 }
 SPECIES_FILE = 'tracker_species.txt'   # one line: the species of the clips in this folder, for clips labelled 'tardigrade'
 NOT_A_SPECIES = ['', 'nan', 'none', 'unknown', 'tardigrade']   # species in the identity sheet that say nothing
@@ -118,7 +123,10 @@ def speciesName(movie_file, species=''):
 def rowOf(name):
     ''' the row of SPECIES for this species or folder name, or None '''
     words = name.lower().replace('_', ' ').split()
-    rows = [row for row, settings in SPECIES.items() if any(word in settings.names for word in words)]
+    def fits(known):
+        known = known.split()
+        return any(words[i:i + len(known)] == known for i in range(len(words)))
+    rows = [row for row, settings in SPECIES.items() if any(fits(known) for known in settings.names)]
     return rows[0] if len(rows) == 1 else None
 
 def settingsFor(movie_file, species=''):
